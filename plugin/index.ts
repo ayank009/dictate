@@ -11,6 +11,9 @@
 //   GET /show    -> bring the window up
 //   GET /quit    -> graceful quit
 //
+// Every action except /state needs the "X-Dictate: 1" header, so a web page
+// can't toggle the mic with an <img> or a link.
+//
 // Structural typing only — no runtime imports from @opencode/plugin, so a
 // missing/moved types package can never fail plugin load.
 import { spawn } from "node:child_process"
@@ -80,7 +83,8 @@ function projectRoot(ctx?: Ctx): string | undefined {
 // ------------------------------------------------------------------ control
 async function ctrl(path: string, timeoutMs = 1200): Promise<any | undefined> {
   try {
-    const res = await fetch(`${CTRL}${path}`, { signal: AbortSignal.timeout(timeoutMs) })
+    const headers: Record<string, string> = path === "/state" ? {} : { "X-Dictate": "1" }
+    const res = await fetch(`${CTRL}${path}`, { headers, signal: AbortSignal.timeout(timeoutMs) })
     if (!res.ok) return undefined
     const text = await res.text()
     try {

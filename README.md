@@ -138,6 +138,8 @@ Website dictation engines
                ◄─poll 250 ms─  composer text diffs + dictation button state
 control api (all)             ──http 8767──►  /state /toggle /start /stop
                                               /show /quit
+                                              (actions need X-Dictate: 1;
+                                              CORS open to oc://renderer)
 ```
 
 - Each engine gets its own hidden Chrome window launched with
@@ -211,6 +213,31 @@ py -3 -m venv .venv
 The plugin finds the app via `DICTATE_ROOT`, `ctx.options.root`, a `root.txt`
 next to `index.ts`, or the repo layout (`dist/dictate.exe`). It also checks the
 installed `%ProgramFiles%\dictate\dictate.exe`.
+
+## OpenCode composer mic (OMNIVERSE)
+
+OMNIVERSE (the local OpenCode Desktop mod) injects the composer's microphone
+button through `opencode_extras_js.py` in its `app.asar`. `integrations/omniverse/`
+makes that button drive dictate instead of OMNIVERSE's whisper recorder: a click
+starts/stops dictate with whichever engine is selected in dictate (ChatGPT /
+Gemini / Claude website dictation or Chrome Web Speech), and dictate types the
+text into the focused OpenCode composer through its normal SendInput path. The
+button stays exactly where it was; right-click opens dictate's window. If dictate
+is not running, the button falls back to OMNIVERSE's built-in transcriber.
+
+1. `py -3 integrations/omniverse/patch_extras.py` — patches
+   `%LOCALAPPDATA%\omniverse\scripts\opencode_extras_js.py` (idempotent, keeps a
+   `.bak-dictate-*` backup; re-run after an OMNIVERSE update).
+2. Close OpenCode Desktop, then run
+   `powershell -NoProfile -ExecutionPolicy Bypass -File integrations/omniverse/apply_asar.py`
+   to rewrite `app.asar` with the patched script. The keeper caches the script,
+   so restart it: stop `OMNIVERSE.exe --worker keeper` and start
+   `OMNIVERSE.exe --worker keeper` again.
+3. Reopen OpenCode Desktop — the mic button now runs dictate.
+
+`integrations/omniverse/apply_on_close.ps1` automates steps 2–3: start it, then
+close OpenCode; it waits for the exit, stops the keeper, patches the asar,
+restarts the keeper and reopens OpenCode.
 
 ## Privacy
 

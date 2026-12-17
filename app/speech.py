@@ -32,6 +32,10 @@ HTTP_PORT = 8765
 WS_PORT = 8766
 CTRL_PORT = 8767
 
+# OpenCode Desktop's renderer is the only page allowed to drive the app from
+# JavaScript; localhost origins stay allowed for the test bench.
+CTRL_ALLOWED_ORIGINS = ("oc://renderer",)
+
 BROWSER_CANDIDATES = [
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
@@ -113,33 +117,53 @@ class ControlServer:
         outer = self
 
         class H(_QuietHandler):
+            def _cors(self) -> None:
+                origin = self.headers.get("Origin", "")
+                if origin and (origin in CTRL_ALLOWED_ORIGINS
+                               or origin.startswith(("http://127.0.0.1", "http://localhost"))):
+                    self.send_header("Access-Control-Allow-Origin", origin)
+                    self.send_header("Vary", "Origin")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Dictate")
+
             def _json(self, obj, code=200):
                 body = json.dumps(obj).encode()
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self._cors()
                 self.end_headers()
                 self.wfile.write(body)
+
+            def _act(self, fn, name):
+                # A custom header can't be set by an <img>/link, so a random web
+                # page can't start or stop the mic behind the operator's back.
+                if self.headers.get("X-Dictate") != "1":
+                    return self._json({"ok": False, "error": "missing X-Dictate header"}, 403)
+                fn()
+                return self._json({"ok": True, "action": name})
+
+            def do_OPTIONS(self):
+                self.send_response(204)
+                self.send_header("Content-Length", "0")
+                self._cors()
+                self.end_headers()
 
             def do_GET(self):
                 path = self.path.split("?")[0]
                 if path == "/state":
                     return self._json(outer.get_state())
                 if path == "/toggle":
-                    outer.on_toggle()
-                    return self._json({"ok": True, "action": "toggle"})
+                    return self._act(outer.on_toggle, "toggle")
                 if path == "/start":
-                    outer.on_start()
-                    return self._json({"ok": True, "action": "start"})
+                    return self._act(outer.on_start, "start")
                 if path == "/stop":
-                    outer.on_stop()
-                    return self._json({"ok": True, "action": "stop"})
+                    return self._act(outer.on_stop, "stop")
                 if path == "/show":
-                    outer.on_show()
-                    return self._json({"ok": True, "action": "show"})
+                    return self._act(outer.on_show, "show")
                 if path == "/quit":
-                    outer.on_quit()
-                    return self._json({"ok": True, "action": "quit"})
+                    return self._act(outer.on_quit, "quit")
                 return self._json({"error": "not found"}, 404)
 
             def do_POST(self):
