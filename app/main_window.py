@@ -493,6 +493,27 @@ class MainWindow(QWidget):
         v.setContentsMargins(0, 0, 6, 8)
         v.setSpacing(12)
 
+        # engines first — both cards are visible the moment Settings opens,
+        # no scrolling needed to see the Gemini / Claude card
+        v.addWidget(self._section("DICTATION ENGINE"))
+        eng = QLabel("Both engines are free — no API key. ChatGPT uses the chatgpt.com website's own dictation (sign in once); the other is the live browser Web Speech engine used by Claude AI and Gemini web.")
+        eng.setObjectName("hint")
+        eng.setWordWrap(True)
+        v.addWidget(eng)
+
+        self.engine_cards: dict[str, EngineCard] = {}
+        for meta in ENGINES:
+            card = EngineCard(meta, self.cfg)
+            card.picked.connect(self.ctl.set_engine)
+            card.loginClicked.connect(self.ctl.chatgpt_login)
+            card.set_selected(meta["key"] == self.cfg.engine)
+            self.engine_cards[meta["key"]] = card
+            v.addWidget(card)
+
+        self._apply_engine_language_lock()
+
+        v.addWidget(self._divider())
+
         # shortcut
         v.addWidget(self._section("SHORTCUT"))
         self.keybind = KeybindButton(self.cfg.hotkey)
@@ -529,27 +550,10 @@ class MainWindow(QWidget):
         mic_hint.setWordWrap(True)
         v.addWidget(mic_hint)
 
-        v.addWidget(self._divider())
-        v.addWidget(self._section("DICTATION ENGINE"))
-        eng = QLabel("Both engines are free — no API key. ChatGPT uses the chatgpt.com website's own dictation (sign in once); the other is the live browser Web Speech engine used by Claude AI and Gemini web.")
-        eng.setObjectName("hint")
-        eng.setWordWrap(True)
-        v.addWidget(eng)
-
-        self.engine_cards: dict[str, EngineCard] = {}
-        for meta in ENGINES:
-            card = EngineCard(meta, self.cfg)
-            card.picked.connect(self.ctl.set_engine)
-            card.loginClicked.connect(self.ctl.chatgpt_login)
-            card.set_selected(meta["key"] == self.cfg.engine)
-            self.engine_cards[meta["key"]] = card
-            v.addWidget(card)
-
-        self._apply_engine_language_lock()
-
         from .speech import find_browser
 
         browser = find_browser(self.cfg.browser)
+        v.addWidget(self._divider())
         bpath = QLabel(("Browser: " + browser) if browser else "Browser: Chrome / Edge not found")
         bpath.setObjectName("hint")
         bpath.setWordWrap(True)
