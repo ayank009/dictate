@@ -18,5 +18,3 @@ plugin/root.txt
 Thumbs.db
 desktop.ini
 
-# CI workflow kept out until the token has workflow scope
-.github/
