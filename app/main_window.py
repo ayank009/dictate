@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QPushButton,
     QScrollArea,
     QStackedWidget,
@@ -33,8 +32,8 @@ LANG_TOOLTIP = (
     "always types देवनागरी."
 )
 LANG_LOCKED_TOOLTIP = (
-    "Cloud engines detect Hindi / English on their own. The language picker "
-    "applies to Chrome Web Speech only."
+    "ChatGPT website dictation detects Hindi / English on its own. The language "
+    "picker applies to Claude AI · Gemini web (Chrome Web Speech) only."
 )
 
 
@@ -214,10 +213,18 @@ class KeybindButton(QPushButton):
 
 # ---------------------------------------------------------------- engine card
 class EngineCard(QFrame):
-    """One ranked dictation engine row: badge + name + note (+ API key field)."""
+    """One ranked dictation engine row: badge + name + note (+ login row)."""
 
     picked = Signal(str)
-    keyEdited = Signal(str, str)          # engine, key
+    loginClicked = Signal(str)
+
+    _LOGIN_TEXT = {
+        "checking": ("checking ChatGPT…", "unknown"),
+        "ready": ("logged in to ChatGPT", "ok"),
+        "need_login": ("not logged in — press Login", "bad"),
+        "no_browser": ("Chrome / Edge not found", "bad"),
+        "offline": ("ChatGPT unreachable — check internet", "bad"),
+    }
 
     def __init__(self, meta: dict, cfg, parent=None):
         super().__init__(parent)
@@ -252,47 +259,34 @@ class EngineCard(QFrame):
         note.setWordWrap(True)
         v.addWidget(note)
 
-        self.key_edit: QLineEdit | None = None
-        self.key_state: QLabel | None = None
-        self._has_key = False
-        if meta["needs_key"]:
+        self.login_btn: QPushButton | None = None
+        self.login_state: QLabel | None = None
+        if meta.get("needs_login"):
             row = QHBoxLayout()
             row.setSpacing(8)
-            self.key_edit = QLineEdit()
-            self.key_edit.setObjectName("key")
-            self.key_edit.setEchoMode(QLineEdit.Password)
-            self.key_edit.setPlaceholderText(
-                "OpenAI API key (sk-…)" if self.engine_key == "openai"
-                else "Google AI Studio API key (AIza…)"
+            self.login_btn = QPushButton("Login…")
+            self.login_btn.setObjectName("loginBtn")
+            self.login_btn.setCursor(Qt.PointingHandCursor)
+            self.login_btn.setToolTip(
+                "Opens the hidden ChatGPT window so you can sign in once. "
+                "The login is saved in dictate's own Chrome profile."
             )
-            self.key_edit.setText(
-                cfg.openai_key if self.engine_key == "openai" else cfg.gemini_key
-            )
-            self.key_edit.editingFinished.connect(self._on_key_edited)
-            row.addWidget(self.key_edit, 1)
-            self.key_state = QLabel("")
-            self.key_state.setObjectName("keyState")
-            row.addWidget(self.key_state)
+            self.login_btn.clicked.connect(lambda: self.loginClicked.emit(self.engine_key))
+            row.addWidget(self.login_btn)
+            self.login_state = QLabel("login status not checked yet")
+            self.login_state.setObjectName("loginState")
+            self.login_state.setProperty("state", "unknown")
+            row.addWidget(self.login_state, 1)
             v.addLayout(row)
-            self._refresh_key_state(bool(self.key_edit.text().strip()))
 
-    def _on_key_edited(self) -> None:
-        if self.key_edit is None:
+    def set_login_state(self, state: str) -> None:
+        if self.login_state is None:
             return
-        text = self.key_edit.text().strip()
-        if self.key_edit.text() != text:
-            self.key_edit.setText(text)
-        self._refresh_key_state(bool(text))
-        self.keyEdited.emit(self.engine_key, text)
-
-    def _refresh_key_state(self, has_key: bool) -> None:
-        self._has_key = has_key
-        if self.key_state is None:
-            return
-        self.key_state.setText("saved" if has_key else "missing")
-        self.key_state.setProperty("ok", "true" if has_key else "false")
-        self.key_state.style().unpolish(self.key_state)
-        self.key_state.style().polish(self.key_state)
+        text, kind = self._LOGIN_TEXT.get(state, (state or "", "unknown"))
+        self.login_state.setText(text)
+        self.login_state.setProperty("state", kind)
+        self.login_state.style().unpolish(self.login_state)
+        self.login_state.style().polish(self.login_state)
 
     def set_selected(self, on: bool) -> None:
         self.setProperty("selected", "true" if on else "false")
@@ -362,7 +356,7 @@ class MainWindow(QWidget):
         titles.setSpacing(0)
         brand = QLabel("DICTATE")
         brand.setObjectName("brand")
-        sub = QLabel("voice typing · top 3 engines")
+        sub = QLabel("voice typing · no API key")
         sub.setObjectName("brandsub")
         titles.addWidget(brand)
         titles.addWidget(sub)
@@ -537,7 +531,7 @@ class MainWindow(QWidget):
 
         v.addWidget(self._divider())
         v.addWidget(self._section("DICTATION ENGINE"))
-        eng = QLabel("Top 3 engines, most accurate first. Pick the one you want — cloud engines need an API key, Chrome works with no key.")
+        eng = QLabel("Both engines are free — no API key. ChatGPT uses the chatgpt.com website's own dictation (sign in once); the other is the live browser Web Speech engine used by Claude AI and Gemini web.")
         eng.setObjectName("hint")
         eng.setWordWrap(True)
         v.addWidget(eng)
@@ -546,7 +540,7 @@ class MainWindow(QWidget):
         for meta in ENGINES:
             card = EngineCard(meta, self.cfg)
             card.picked.connect(self.ctl.set_engine)
-            card.keyEdited.connect(self.ctl.set_engine_key)
+            card.loginClicked.connect(self.ctl.chatgpt_login)
             card.set_selected(meta["key"] == self.cfg.engine)
             self.engine_cards[meta["key"]] = card
             v.addWidget(card)
@@ -595,6 +589,8 @@ class MainWindow(QWidget):
     def _open_settings(self) -> None:
         self.stack.setCurrentIndex(1)
         self.ctl.request_mics()
+        if self.cfg.engine == "chatgpt":
+            self.ctl.request_chatgpt_status()
 
     def _on_hotkey(self, spec: str) -> None:
         ok = self.ctl.set_hotkey(spec)
@@ -665,6 +661,10 @@ class MainWindow(QWidget):
         self._flash_timer.start(ms)
 
     def _refresh_status(self) -> None:
+        # a flash message owns the status line until its timer runs out —
+        # state changes behind it (stop, target ready) must not stomp it
+        if self._flash_timer.isActive():
+            return
         if self._listening:
             self._apply_status("listening — speak, I'll keep up", True)
         elif self._ready:
@@ -710,17 +710,22 @@ class MainWindow(QWidget):
             card.set_selected(k == key)
         self._apply_engine_language_lock()
 
+    def set_chatgpt_status(self, state: str) -> None:
+        card = self.engine_cards.get("chatgpt") if hasattr(self, "engine_cards") else None
+        if card is not None:
+            card.set_login_state(state)
+
     def _apply_engine_language_lock(self) -> None:
         if not hasattr(self, "lang_combo"):
             return
         meta = engine_meta(self.cfg.engine)
-        cloud = bool(meta["needs_key"])
-        self.lang_combo.setEnabled(not cloud)
-        self.lang_combo.setToolTip(LANG_LOCKED_TOOLTIP if cloud else LANG_TOOLTIP)
+        locked = bool(meta.get("needs_login"))
+        self.lang_combo.setEnabled(not locked)
+        self.lang_combo.setToolTip(LANG_LOCKED_TOOLTIP if locked else LANG_TOOLTIP)
         note = getattr(self, "lang_note", None)
         if note is not None:
-            if cloud:
-                note.setText(f"{meta['name']} detects Hindi / English on its own — the picker applies to Chrome Web Speech.")
+            if locked:
+                note.setText("ChatGPT website dictation picks Hindi / English on its own — the picker applies to Claude AI · Gemini web (Chrome Web Speech).")
                 note.show()
             else:
                 note.hide()

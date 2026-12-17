@@ -2,20 +2,18 @@
 
 from __future__ import annotations
 
-import base64
 import ctypes
 import logging
 import os
 import subprocess
 import sys
-import time
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QPoint, QPointF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from .cloud import CloudTranscriber
 from .config import (
     Config,
     ENGINES,
@@ -28,6 +26,7 @@ from .inject import Typer
 from .main_window import MainWindow
 from .paths import resource, startup_lnk
 from .speech import ControlServer, SpeechHost, find_browser
+from .webdict import ChatGPTWeb
 from .widgets import Pill, paint_mic
 
 log = logging.getLogger("dictate")
@@ -209,9 +208,11 @@ class Controller(QObject):
     sig_result = Signal(str, str)
     sig_error = Signal(str)
     sig_event = Signal(str)
-    sig_audio = Signal(str, int)          # base64 int16 pcm, seq
-    sig_cloud_text = Signal(int, str)     # session gen, transcript
-    sig_cloud_error = Signal(int, str)    # session gen, short reason
+    sig_gpt_text = Signal(str)            # appended chunk from chatgpt.com dictation
+    sig_gpt_error = Signal(str)           # short operator-readable reason
+    sig_gpt_done = Signal()               # web dictation session finished
+    sig_gpt_listening = Signal(bool)
+    sig_gpt_status = Signal(str)          # ready | need_login | no_browser | offline | checking
 
     sig_toggle = Signal()
     sig_start = Signal()
@@ -237,26 +238,35 @@ class Controller(QObject):
         self._stats_dirty = False
         self._hold_started = False
         self._tray_notified = False
-        self._cloud_gen = 0
         self._stopping = False
-        self._drain_deadline = 0.0
+        self._gpt_first = True
+        self._gpt_probe_busy = False
+        self._gpt_stop_id = 0
 
         self.typer = Typer(cfg.chunk_chars, cfg.chunk_delay_ms)
         self.hotkeys = HotkeyManager()
-        self.cloud = CloudTranscriber(
-            on_text=self.sig_cloud_text.emit,
-            on_error=self.sig_cloud_error.emit,
+        browser_path = find_browser(cfg.browser) or None
+        # env overrides exist so the test bench can point the real app at a
+        # local mock ChatGPT page + throwaway profile without touching the login
+        self.web = ChatGPTWeb(
+            browser=browser_path,
+            url=os.environ.get("DICTATE_CHATGPT_URL") or None,
+            port=int(os.environ.get("DICTATE_CHATGPT_PORT") or 0) or None,
+            profile_dir=os.environ.get("DICTATE_CHATGPT_PROFILE") or None,
+            on_text=self.sig_gpt_text.emit,
+            on_error=self.sig_gpt_error.emit,
+            on_done=self.sig_gpt_done.emit,
+            on_listening=self.sig_gpt_listening.emit,
         )
 
         self.speech = SpeechHost(
-            browser=find_browser(cfg.browser) or None,
+            browser=browser_path,
             on_ready=self.sig_ready.emit,
             on_state=self.sig_state.emit,
             on_result=self.sig_result.emit,
             on_error=self.sig_error.emit,
             on_event=self.sig_event.emit,
             on_mics=self.sig_mics.emit,
-            on_audio=self.sig_audio.emit,
         )
 
         self.win = MainWindow(self, cfg)
@@ -274,9 +284,11 @@ class Controller(QObject):
         self.sig_result.connect(self._on_result)
         self.sig_error.connect(self._on_error)
         self.sig_event.connect(self._on_event)
-        self.sig_audio.connect(self._on_audio)
-        self.sig_cloud_text.connect(self._on_cloud_text)
-        self.sig_cloud_error.connect(self._on_cloud_error)
+        self.sig_gpt_text.connect(self._on_gpt_text)
+        self.sig_gpt_error.connect(self._on_gpt_error)
+        self.sig_gpt_done.connect(self._on_gpt_done)
+        self.sig_gpt_listening.connect(self._on_gpt_listening)
+        self.sig_gpt_status.connect(self.win.set_chatgpt_status)
         self.sig_toggle.connect(self.toggle)
         self.sig_start.connect(self.start_listening)
         self.sig_stop.connect(self.stop_listening)
@@ -386,15 +398,13 @@ class Controller(QObject):
             "engine_name": meta["name"],
             "engine_badge": meta["badge"],
             "engine_rank": meta["rank"],
-            "has_openai_key": bool((self.cfg.openai_key or "").strip()),
-            "has_gemini_key": bool((self.cfg.gemini_key or "").strip()),
             "engines": [
                 {
                     "key": e["key"],
                     "name": e["name"],
                     "badge": e["badge"],
                     "rank": e["rank"],
-                    "needs_key": e["needs_key"],
+                    "needs_login": bool(e.get("needs_login")),
                 }
                 for e in ENGINES
             ],
@@ -433,6 +443,8 @@ class Controller(QObject):
         self.show_window()
         self.win.stack.setCurrentIndex(1)
         self.speech.request_mics()
+        if self.cfg.engine == "chatgpt":
+            self.request_chatgpt_status()
 
     def request_mics(self) -> None:
         self.speech.request_mics()
@@ -463,13 +475,6 @@ class Controller(QObject):
     def start_listening(self) -> None:
         if self.active or self._stopping:
             return
-        meta = engine_meta(self.cfg.engine)
-        key = self._engine_key()
-        if meta["needs_key"] and not key:
-            msg = f"{meta['name']} needs an API key — Settings › Dictation engine"
-            self.win.flash(msg, 5000)
-            self._notify(msg)
-            return
         code = speech_code(self.cfg.language)
         log.info(
             "start listening engine=%s lang=%s (%s -> %s) vad=%s mic=%r",
@@ -482,16 +487,19 @@ class Controller(QObject):
         self._stopping = False
         self.typer = Typer(self.cfg.chunk_chars, self.cfg.chunk_delay_ms)
         self.typing_self = self._foreground_is_mine()
-        if self.cfg.engine != "chrome":
-            self._cloud_gen = self.cloud.new_session()
-            self.cloud.configure(self.cfg.engine, key)
-        self.speech.start_listening(
-            code, vad=self.cfg.vad_mode, mic=self.cfg.mic_device, engine=self.cfg.engine,
-        )
+        if self.cfg.engine == "chatgpt":
+            # website dictation: the hidden chatgpt.com window is the mic —
+            # the Web Speech speech page stays idle
+            self._gpt_first = True
+            self._gpt_stop_id += 1
+            self.web.start()
+            self.win.set_listening(True)
+            self.pill.set_listening(True)
+            self.win.set_status("ChatGPT — opening dictation, speak in a moment…", True)
+            return
+        self.speech.start_listening(code, vad=self.cfg.vad_mode, mic=self.cfg.mic_device)
         self.win.set_listening(True)
         self.pill.set_listening(True)
-        if self.cfg.engine != "chrome":
-            self.win.set_status(f"{meta['name']} — speak, text lands in a few seconds", True)
 
     def stop_listening(self) -> None:
         if not self.active or self._stopping:
@@ -499,26 +507,29 @@ class Controller(QObject):
         log.info("stop listening chars=%d engine=%s", len(self.sess), self.cfg.engine)
         self._hold_started = False
         self.interim = ""
+        if self.cfg.engine == "chatgpt":
+            # the session thread flushes the tail, clicks the website mic off
+            # and reports on_done; the timer is only a hung-browser safety net
+            self._stopping = True
+            self.win.set_listening(False)
+            self.pill.set_listening(False)
+            self.web.stop()
+            token = self._gpt_stop_id
+            QTimer.singleShot(12000, lambda: self._gpt_stop_timeout(token))
+            return
         self.speech.stop_listening()
         self.win.set_listening(False)
         self.pill.set_listening(False)
-        if self.cfg.engine != "chrome":
-            # the page flushes its last chunk on stop — give it time to arrive,
-            # then wait for the in-flight transcripts so the tail is not lost
-            self._stopping = True
-            self._drain_deadline = time.time() + 8.0
-            QTimer.singleShot(900, self._check_drain)
-            return
         self._stopping = True
         self._finish_stop()
 
-    def _check_drain(self) -> None:
-        if not self._stopping:
+    def _gpt_stop_timeout(self, token: int) -> None:
+        if token != self._gpt_stop_id or not self._stopping:
             return
-        if self.cloud.pending() == 0 or time.time() >= self._drain_deadline:
-            self._finish_stop()
+        if self.cfg.engine != "chatgpt":
             return
-        QTimer.singleShot(120, self._check_drain)
+        log.warning("chatgpt stop timed out — finishing anyway")
+        self._finish_stop()
 
     def _finish_stop(self) -> None:
         if not self._stopping:
@@ -534,13 +545,6 @@ class Controller(QObject):
         self.win.set_listening(False)
         self.pill.set_listening(False)
         self._push_text()
-
-    def _engine_key(self) -> str:
-        if self.cfg.engine == "openai":
-            return (self.cfg.openai_key or "").strip()
-        if self.cfg.engine == "gemini":
-            return (self.cfg.gemini_key or "").strip()
-        return ""
 
     def _notify(self, text: str) -> None:
         if self._tray is None:
@@ -563,19 +567,37 @@ class Controller(QObject):
         if self.active:
             self.stop_listening()
             self.win.flash(f"engine set to {meta['name']} — start again", 3500)
-        elif meta["needs_key"] and not self._engine_key():
-            self.win.flash(f"{meta['name']} — paste your API key below", 4000)
+        elif meta.get("needs_login"):
+            self.request_chatgpt_status()
 
-    def set_engine_key(self, engine: str, key: str) -> None:
-        key = (key or "").strip()
-        if engine == "openai":
-            self.cfg.openai_key = key
-        elif engine == "gemini":
-            self.cfg.gemini_key = key
-        else:
+    # ------------------------------------------------------- chatgpt web engine
+    def request_chatgpt_status(self) -> None:
+        if self._gpt_probe_busy:
             return
-        self.cfg.save()
-        log.info("%s key %s", engine, "set" if key else "cleared")
+        self._gpt_probe_busy = True
+        self.win.set_chatgpt_status("checking")
+        threading.Thread(target=self._gpt_probe, daemon=True, name="chatgpt-probe").start()
+
+    def _gpt_probe(self) -> None:
+        try:
+            state = self.web.status()
+        except Exception:
+            log.exception("chatgpt status probe failed")
+            state = "offline"
+        finally:
+            self._gpt_probe_busy = False
+        self.sig_gpt_status.emit(state)
+
+    def chatgpt_login(self) -> None:
+        self.win.set_chatgpt_status("checking")
+        threading.Thread(target=self._gpt_login, daemon=True, name="chatgpt-login").start()
+
+    def _gpt_login(self) -> None:
+        try:
+            self.web.open_login(lambda state: self.sig_gpt_status.emit(state))
+        except Exception:
+            log.exception("chatgpt login window failed")
+            self.sig_gpt_status.emit("offline")
 
     def set_language(self, key: str) -> None:
         self.cfg.language = key
@@ -669,41 +691,51 @@ class Controller(QObject):
             self.win.flash("Web Speech not available — update Chrome", 5000)
 
     def _on_page_state(self, listening: bool) -> None:
+        # the Web Speech page is idle while chatgpt website dictation runs
+        if self.cfg.engine == "chatgpt":
+            return
         if not listening and self.active and not self._stopping:
             log.info("page stopped while active -> stop")
             self.stop_listening()
 
-    def _on_audio(self, pcm_b64: str, seq: int) -> None:
-        if not pcm_b64 or self.cfg.engine == "chrome":
-            return
-        try:
-            pcm = base64.b64decode(pcm_b64)
-        except Exception:
-            log.warning("bad audio chunk seq=%s", seq)
-            return
-        if pcm:
-            self.cloud.feed(self._cloud_gen, pcm)
+    def _on_gpt_listening(self, on: bool) -> None:
+        if on and self.active and not self._stopping:
+            self.win.set_status("ChatGPT is hearing you — speak now", True)
 
-    def _on_cloud_text(self, gen: int, text: str) -> None:
-        if gen != self._cloud_gen:
+    def _on_gpt_text(self, chunk: str) -> None:
+        if not chunk:
             return
-        self._on_result(text, "")
-        if self._stopping and self.cloud.pending() == 0:
+        if self._gpt_first:
+            # first chunk of the session joins onto earlier text the normal way
+            first = chunk.strip()
+            if not first:
+                return
+            self.sess = join(self.sess, first)
+            self.done_text = join(self.done_text, first)
+            self._gpt_first = False
+            piece = first
+        else:
+            # later chunks are raw deltas — spacing comes from the website itself
+            self.sess += chunk
+            self.done_text += chunk
+            piece = chunk
+        self.cfg.stats_chars += len(piece)
+        self._stats_dirty = True
+        if self.active and not self.typing_self:
+            self.typer.commit(self.sess)
+        self._push_text()
+
+    def _on_gpt_error(self, msg: str) -> None:
+        log.warning("chatgpt dictation error: %s", msg)
+        short = str(msg)[:90]
+        self.win.flash(short, 6000)
+        self._notify(short)
+        if self.active and not self._stopping:
+            self.stop_listening()
+
+    def _on_gpt_done(self) -> None:
+        if self._stopping:
             self._finish_stop()
-
-    def _on_cloud_error(self, gen: int, msg: str) -> None:
-        if gen != self._cloud_gen:
-            return
-        log.warning("cloud engine error: %s", msg)
-        if "key rejected" in msg:
-            self.win.flash("API key rejected — check Settings", 5000)
-            if self.active:
-                self.stop_listening()
-            return
-        if "rate limit" in msg or "quota" in msg:
-            self.win.flash("cloud engine rate-limited — try again shortly", 4000)
-            return
-        self.win.flash(f"{engine_meta(self.cfg.engine)['name']}: {msg}"[:90], 4000)
 
     def _on_result(self, final: str, interim: str) -> None:
         final = (final or "").strip()
@@ -767,6 +799,10 @@ class Controller(QObject):
             pass
         try:
             self.speech.shutdown()
+        except Exception:
+            pass
+        try:
+            self.web.shutdown()
         except Exception:
             pass
         try:

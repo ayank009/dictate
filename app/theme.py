@@ -189,24 +189,27 @@ QLabel#tick {{
     font-weight: 700;
     color: {ACCENT_HI};
 }}
-QLineEdit#key {{
-    background: #0d0d13;
+QPushButton#loginBtn {{
+    background: {CARD};
     border: 1px solid {BORDER};
     border-radius: 8px;
-    padding: 6px 10px;
+    padding: 5px 12px;
     font-size: 11px;
     color: {TEXT};
-    selection-background-color: {ACCENT};
 }}
-QLineEdit#key:focus {{
+QPushButton#loginBtn:hover {{
     border-color: {ACCENT};
+    color: {ACCENT_HI};
 }}
-QLabel#keyState {{
+QLabel#loginState {{
     font-size: 10px;
     color: {DIM};
 }}
-QLabel#keyState[ok="true"] {{
+QLabel#loginState[state="ok"] {{
     color: {GREEN};
+}}
+QLabel#loginState[state="bad"] {{
+    color: {ACCENT_HI};
 }}
 
 QPushButton#keybind {{

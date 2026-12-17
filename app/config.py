@@ -26,43 +26,38 @@ from .paths import config_path
 DEFAULT_LANGUAGE = "auto"
 
 # bump when a saved config needs a one-time migration on load
-CONFIG_VERSION = 2
+CONFIG_VERSION = 3
 
 # -------------------------------------------------------------------- engines
-# Ranked dictation engines, most accurate first.  The app still defaults to
-# Chrome because it needs no key and types live — the ranking is shown in
-# Settings so the operator can pick the accuracy he wants.
+# Ranked dictation engines, most accurate first.  Both are free — no API key
+# anywhere; v1.3's key-based cloud engines are gone and old configs that point
+# at them normalize back to the default.
 #
-# Rank 1/2 are cloud batch engines: audio is cut into ~2.5-8 s chunks and each
-# chunk is transcribed by the provider, so text lands a few seconds behind.
-# Rank 3 is the Chrome Web Speech path (live word-by-word, no key).
+# Rank 1 is ChatGPT's own website dictation: the app drives chatgpt.com in a
+# hidden Chrome window (signed in once), clicks the composer's mic button and
+# types whatever the site heard.
+# Rank 2 is Chrome's built-in Web Speech recognizer — the same browser mic path
+# the Claude AI and Gemini websites use in Chrome.  Live word-by-word, no login.
 ENGINES: list[dict] = [
     {
-        "key": "openai",
-        "name": "OpenAI · GPT-4o transcribe",
+        "key": "chatgpt",
+        "name": "ChatGPT website dictation",
         "badge": "Recommended",
         "rank": 1,
-        "needs_key": True,
-        "note": "Highest accuracy on clean speech. Hindi comes back in देवनागरी, "
-                "English in English. Needs an OpenAI API key; text lands in ~4 s chunks.",
-    },
-    {
-        "key": "gemini",
-        "name": "Google · Gemini 2.5 Flash",
-        "badge": "2nd",
-        "rank": 2,
-        "needs_key": True,
-        "note": "Very accurate multilingual transcription. Needs a Google AI Studio "
-                "API key; text lands in ~4 s chunks.",
+        "needs_login": True,
+        "note": "Uses the chatgpt.com website's own dictation inside a hidden Chrome window — "
+                "no API key. Sign in once with Login; words type live as you speak. "
+                "ChatGPT picks Hindi / English by itself.",
     },
     {
         "key": "chrome",
-        "name": "Chrome Web Speech",
-        "badge": "3rd",
-        "rank": 3,
-        "needs_key": False,
-        "note": "No key, no login, live word-by-word. Best for Hinglish Roman typing; "
-                "lower accuracy than the cloud engines on noisy audio.",
+        "name": "Claude AI · Gemini web (Web Speech)",
+        "badge": "2nd",
+        "rank": 2,
+        "needs_login": False,
+        "note": "No key, no login, live word-by-word — Chrome's built-in Web Speech recognizer, "
+                "the browser mic path the Claude AI and Gemini websites use in Chrome. Best for "
+                "Hinglish Roman typing; the language, mic and VAD options apply here.",
     },
 ]
 
@@ -73,6 +68,9 @@ DEFAULT_ENGINE = "chrome"
 def engine_meta(key: str) -> dict:
     for e in ENGINES:
         if e["key"] == key:
+            return e
+    for e in ENGINES:
+        if e["key"] == DEFAULT_ENGINE:
             return e
     return ENGINES[-1]
 
@@ -207,10 +205,8 @@ def language_label(key: str) -> str:
 
 @dataclass
 class Config:
-    # dictation engine — "chrome" (no key, live) | "openai" | "gemini"
+    # dictation engine — "chatgpt" (website dictation) | "chrome" (Web Speech)
     engine: str = DEFAULT_ENGINE
-    openai_key: str = ""
-    gemini_key: str = ""
     # speech — key from LANGUAGES; default is Auto (Hindi/English detect)
     language: str = DEFAULT_LANGUAGE
     # mic capture
@@ -272,6 +268,8 @@ class Config:
         if lang not in LANGUAGES:
             lang = DEFAULT_LANGUAGE
         c.language = lang
+        # v1.3's "openai" / "gemini" API-key engines are gone; anything not in
+        # the v1.4 engine list falls back to the default Web Speech engine.
         if c.engine not in ENGINE_KEYS:
             c.engine = DEFAULT_ENGINE
         c.config_version = CONFIG_VERSION

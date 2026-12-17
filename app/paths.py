@@ -40,6 +40,13 @@ def log_path() -> Path:
     return data_dir() / "dictate.log"
 
 
+def chatgpt_profile_dir() -> Path:
+    """Persistent Chrome profile holding the one-time chatgpt.com login."""
+    p = data_dir() / "chatgpt-profile"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
 def startup_lnk() -> Path:
     appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
     return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "dictate.lnk"
