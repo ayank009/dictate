@@ -159,7 +159,7 @@ class ControlServer:
 class SpeechHost:
     def __init__(self, browser: str | None = None,
                  on_ready=None, on_state=None, on_result=None,
-                 on_error=None, on_event=None, on_mics=None):
+                 on_error=None, on_event=None, on_mics=None, on_audio=None):
         self.browser = browser or find_browser()
         self.on_ready = on_ready or (lambda *a: None)
         self.on_state = on_state or (lambda *a: None)
@@ -167,6 +167,7 @@ class SpeechHost:
         self.on_error = on_error or (lambda *a: None)
         self.on_event = on_event or (lambda *a: None)
         self.on_mics = on_mics or (lambda *a: None)
+        self.on_audio = on_audio or (lambda *a: None)
 
         self._client = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -181,6 +182,7 @@ class SpeechHost:
         self._want_vad = False
         self._want_mic = ""
         self._want_mics = False
+        self._want_engine = "chrome"       # "chrome" = Web Speech; else cloud PCM
         self._bind_failed = False
 
     # ------------------------------------------------------------- lifecycle
@@ -240,6 +242,8 @@ class SpeechHost:
                     self.on_event(m.get("name", ""))
                 elif t == "mics":
                     self.on_mics(m.get("devices", []))
+                elif t == "audio":
+                    self.on_audio(m.get("pcm", ""), int(m.get("seq", 0)))
         except Exception:
             pass
         finally:
@@ -331,15 +335,19 @@ class SpeechHost:
             "lang": self._want_lang,
             "vad": bool(self._want_vad),
             "mic": self._want_mic or "",
+            "engine": self._want_engine,
         }
 
-    def start_listening(self, lang: str, vad: bool | None = None, mic: str | None = None) -> bool:
+    def start_listening(self, lang: str, vad: bool | None = None, mic: str | None = None,
+                        engine: str | None = None) -> bool:
         self._want_listen = True
         self._want_lang = lang
         if vad is not None:
             self._want_vad = bool(vad)
         if mic is not None:
             self._want_mic = mic or ""
+        if engine is not None:
+            self._want_engine = engine or "chrome"
         if self._client is not None:
             self.send(self._start_payload())
             return True

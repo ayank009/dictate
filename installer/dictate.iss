@@ -1,9 +1,9 @@
-; dictate — Inno Setup script
+﻿; dictate — Inno Setup script
 ; Build:  ISCC.exe installer\dictate.iss   (or build-installer.ps1)
 ; Output: dist\dictate-setup-<version>.exe
 
 #define MyAppName        "dictate"
-#define MyAppVersion     "1.2.0"
+#define MyAppVersion     "1.3.0"
 #define MyAppPublisher   "ayank009"
 #define MyAppURL         "https://github.com/ayank009/dictate"
 #define MyAppExeName     "dictate.exe"

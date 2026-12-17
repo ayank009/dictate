@@ -50,10 +50,12 @@
   let lang = "auto";
   let vadEnabled = false;
   let micDevice = "";
+  let engineMode = "chrome";   // "chrome" = Web Speech; anything else = cloud PCM
   let gen = 0;
 
   let stream = null;
   let audioCtx = null;
+  let captureSrc = null;
   let analyser = null;
   let gainNode = null;
   let recTrack = null;
@@ -62,6 +64,20 @@
   let vadLastVoice = 0;
   let vadNoise = 0.004;
   let vadBuf = null;
+
+  // cloud engine audio path: 16 kHz mono PCM, chunked at pauses
+  const PCM_RATE = 16000;
+  const PCM_MIN = 2.5;         // seconds before a pause may cut a chunk
+  const PCM_MAX = 8.0;         // hard cut for non-stop speech
+  const PCM_SILENCE = 0.45;    // pause length that cuts a chunk
+  let pcmNode = null;
+  let pcmMute = null;
+  let pcmParts = [];
+  let pcmFrames = 0;
+  let pcmSeq = 0;
+  let pcmSpeech = false;
+  let pcmSilenceFrames = 0;
+  let pcmNoise = 0.004;
 
   let recs = [];
   let hiRec = null;
@@ -89,6 +105,7 @@
         if (m.lang) lang = m.lang;
         if (typeof m.vad === "boolean") vadEnabled = m.vad;
         if (typeof m.mic === "string") micDevice = m.mic;
+        if (typeof m.engine === "string" && m.engine) engineMode = m.engine;
         startSession();
       } else if (m.cmd === "stop") {
         stopSession();
@@ -203,6 +220,7 @@
       return {
         stream: s,
         audioCtx: ctx,
+        source: src,
         analyser: an,
         gainNode: gn,
         recTrack: dest.stream.getAudioTracks()[0],
@@ -223,10 +241,12 @@
 
   function closeMic() {
     stopVadLoop();
+    stopPcmPump();
     const cap = { stream, audioCtx, recTrack };
     disposeCapture(cap);
     stream = null;
     audioCtx = null;
+    captureSrc = null;
     analyser = null;
     gainNode = null;
     recTrack = null;
@@ -293,7 +313,7 @@
   }
 
   function applyVad() {
-    if (!shouldListen) return;
+    if (!shouldListen || engineMode !== "chrome") return;
     if (vadEnabled) {
       if (!vadTimer) startVadLoop(true);
     } else {
@@ -301,6 +321,110 @@
       vadSpeaking = false;
       setGate(true);
     }
+  }
+
+  // --------------------------------------------------------- cloud PCM path
+  function pcmDownsample(f32, inRate) {
+    if (inRate === PCM_RATE) return f32;
+    const ratio = inRate / PCM_RATE;
+    const outLen = Math.floor(f32.length / ratio);
+    const out = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const a = Math.floor(i * ratio);
+      const b = Math.min(f32.length, Math.floor((i + 1) * ratio));
+      let s = 0;
+      for (let j = a; j < b; j++) s += f32[j];
+      out[i] = s / Math.max(1, b - a);
+    }
+    return out;
+  }
+
+  function b64FromInt16(pcm) {
+    const bytes = new Uint8Array(pcm.buffer);
+    let bin = "";
+    const STEP = 0x8000;
+    for (let i = 0; i < bytes.length; i += STEP) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + STEP));
+    }
+    return btoa(bin);
+  }
+
+  function flushPcm() {
+    if (!pcmFrames) return;
+    const hadSpeech = pcmSpeech;
+    const pcm = new Int16Array(pcmFrames);
+    let o = 0;
+    for (const part of pcmParts) { pcm.set(part, o); o += part.length; }
+    pcmParts = [];
+    pcmFrames = 0;
+    pcmSpeech = false;
+    pcmSilenceFrames = 0;
+    if (!hadSpeech) return;   // a fully silent chunk costs an API call for nothing
+    send({ type: "audio", pcm: b64FromInt16(pcm), rate: PCM_RATE, seq: ++pcmSeq });
+  }
+
+  function pcmProcess(f32, inRate) {
+    const pcm = pcmDownsample(f32, inRate);
+    if (!pcm.length) return;
+    let sum = 0;
+    for (let i = 0; i < pcm.length; i++) sum += pcm[i] * pcm[i];
+    const rms = Math.sqrt(sum / pcm.length);
+    const secs = pcm.length / PCM_RATE;
+    if (!pcmSpeech) pcmNoise = pcmNoise * 0.97 + Math.min(rms, 0.05) * 0.03;
+    const threshold = Math.max(0.012, pcmNoise * 3.0);
+    if (rms > threshold) {
+      pcmSpeech = true;
+      pcmSilenceFrames = 0;
+    } else if (pcmSpeech) {
+      pcmSilenceFrames += secs;
+    }
+    const ints = new Int16Array(pcm.length);
+    for (let i = 0; i < pcm.length; i++) {
+      const v = Math.max(-1, Math.min(1, pcm[i]));
+      ints[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+    }
+    pcmParts.push(ints);
+    pcmFrames += ints.length;
+    const total = pcmFrames / PCM_RATE;
+    if (total >= PCM_MIN && (pcmSilenceFrames >= PCM_SILENCE || total >= PCM_MAX)) {
+      flushPcm();
+    }
+  }
+
+  function startPcmPump() {
+    stopPcmPump();
+    if (!audioCtx || !captureSrc) return;
+    pcmParts = [];
+    pcmFrames = 0;
+    pcmSeq = 0;
+    pcmSpeech = false;
+    pcmSilenceFrames = 0;
+    pcmNoise = 0.004;
+    const srcRate = audioCtx.sampleRate;
+    pcmNode = audioCtx.createScriptProcessor(4096, 1, 1);
+    pcmMute = audioCtx.createGain();
+    pcmMute.gain.value = 0;
+    captureSrc.connect(pcmNode);
+    pcmNode.connect(pcmMute);
+    pcmMute.connect(audioCtx.destination);
+    pcmNode.onaudioprocess = (e) => {
+      if (engineMode === "chrome") return;
+      pcmProcess(e.inputBuffer.getChannelData(0), srcRate);
+    };
+  }
+
+  function stopPcmPump() {
+    if (pcmNode) {
+      try { pcmNode.onaudioprocess = null; } catch (e) {}
+      try { pcmNode.disconnect(); } catch (e) {}
+    }
+    if (pcmMute) {
+      try { pcmMute.disconnect(); } catch (e) {}
+    }
+    pcmNode = null;
+    pcmMute = null;
+    pcmParts = [];
+    pcmFrames = 0;
   }
 
   // ------------------------------------------------------------ recognizers
@@ -530,10 +654,6 @@
 
   // -------------------------------------------------------------- lifecycle
   async function startSession() {
-    if (!SR) {
-      send({ type: "error", error: "SpeechRecognition unavailable" });
-      return;
-    }
     const token = ++gen;
     shouldListen = true;
     stopAllRecs();
@@ -555,9 +675,23 @@
     }
     stream = cap.stream;
     audioCtx = cap.audioCtx;
+    captureSrc = cap.source;
     analyser = cap.analyser;
     gainNode = cap.gainNode;
     recTrack = cap.recTrack;
+    if (engineMode !== "chrome") {
+      startPcmPump();
+      hud.textContent = "cloud listening";
+      send({ type: "state", listening: true });
+      return;
+    }
+    if (!SR) {
+      shouldListen = false;
+      closeMic();
+      send({ type: "error", error: "SpeechRecognition unavailable" });
+      send({ type: "state", listening: false });
+      return;
+    }
     setGate(!vadEnabled);
     buildRecognizers();
     startAll();
@@ -569,6 +703,14 @@
   function stopSession() {
     shouldListen = false;
     gen++;
+    if (engineMode !== "chrome") {
+      flushPcm();          // last words before the stop command are not lost
+      stopPcmPump();
+      closeMic();
+      hud.textContent = "stopped";
+      send({ type: "state", listening: false });
+      return;
+    }
     stopAllRecs();
     closeMic();
     hud.textContent = "stopped";
@@ -576,7 +718,7 @@
   }
 
   function rebuildRecognizers() {
-    if (!shouldListen) return;
+    if (!shouldListen || engineMode !== "chrome") return;
     gen++;
     stopAllRecs();
     buildRecognizers();
@@ -605,9 +747,14 @@
     }
     stream = cap.stream;
     audioCtx = cap.audioCtx;
+    captureSrc = cap.source;
     analyser = cap.analyser;
     gainNode = cap.gainNode;
     recTrack = cap.recTrack;
+    if (engineMode !== "chrome") {
+      startPcmPump();
+      return;
+    }
     setGate(!vadEnabled);
     buildRecognizers();
     startAll();

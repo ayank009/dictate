@@ -12,16 +12,30 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
+    QScrollArea,
     QStackedWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
-from .config import LANGUAGES
+from .config import ENGINES, LANGUAGES, engine_meta
 from .theme import ACCENT, CARD, DIM, TEXT
 from .widgets import MicButton, ToggleSwitch
+
+LANG_TOOLTIP = (
+    "Auto detect listens with Hindi + English recognizers together and "
+    "types whichever language you actually spoke — English in English, "
+    "Hindi in देवनागरी.\n"
+    "Hinglish (Roman English) always types Roman letters; हिन्दी (Hindi) "
+    "always types देवनागरी."
+)
+LANG_LOCKED_TOOLTIP = (
+    "Cloud engines detect Hindi / English on their own. The language picker "
+    "applies to Chrome Web Speech only."
+)
 
 
 # --------------------------------------------------------------------- helpers
@@ -198,6 +212,100 @@ class KeybindButton(QPushButton):
         super().focusOutEvent(e)
 
 
+# ---------------------------------------------------------------- engine card
+class EngineCard(QFrame):
+    """One ranked dictation engine row: badge + name + note (+ API key field)."""
+
+    picked = Signal(str)
+    keyEdited = Signal(str, str)          # engine, key
+
+    def __init__(self, meta: dict, cfg, parent=None):
+        super().__init__(parent)
+        self.meta = meta
+        self.engine_key = meta["key"]
+        self.setObjectName("engineCard")
+        self.setProperty("selected", "false")
+        self.setCursor(Qt.PointingHandCursor)
+
+        v = QVBoxLayout(self)
+        v.setContentsMargins(12, 9, 12, 9)
+        v.setSpacing(5)
+
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        badge = QLabel(meta["badge"])
+        badge.setObjectName("badge")
+        badge.setProperty("rank", str(meta["rank"]))
+        badge.setAlignment(Qt.AlignCenter)
+        top.addWidget(badge)
+        name = QLabel(meta["name"])
+        name.setObjectName("engineName")
+        top.addWidget(name)
+        top.addStretch(1)
+        self.tick = QLabel("")
+        self.tick.setObjectName("tick")
+        top.addWidget(self.tick)
+        v.addLayout(top)
+
+        note = QLabel(meta["note"])
+        note.setObjectName("hint")
+        note.setWordWrap(True)
+        v.addWidget(note)
+
+        self.key_edit: QLineEdit | None = None
+        self.key_state: QLabel | None = None
+        self._has_key = False
+        if meta["needs_key"]:
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            self.key_edit = QLineEdit()
+            self.key_edit.setObjectName("key")
+            self.key_edit.setEchoMode(QLineEdit.Password)
+            self.key_edit.setPlaceholderText(
+                "OpenAI API key (sk-…)" if self.engine_key == "openai"
+                else "Google AI Studio API key (AIza…)"
+            )
+            self.key_edit.setText(
+                cfg.openai_key if self.engine_key == "openai" else cfg.gemini_key
+            )
+            self.key_edit.editingFinished.connect(self._on_key_edited)
+            row.addWidget(self.key_edit, 1)
+            self.key_state = QLabel("")
+            self.key_state.setObjectName("keyState")
+            row.addWidget(self.key_state)
+            v.addLayout(row)
+            self._refresh_key_state(bool(self.key_edit.text().strip()))
+
+    def _on_key_edited(self) -> None:
+        if self.key_edit is None:
+            return
+        text = self.key_edit.text().strip()
+        if self.key_edit.text() != text:
+            self.key_edit.setText(text)
+        self._refresh_key_state(bool(text))
+        self.keyEdited.emit(self.engine_key, text)
+
+    def _refresh_key_state(self, has_key: bool) -> None:
+        self._has_key = has_key
+        if self.key_state is None:
+            return
+        self.key_state.setText("saved" if has_key else "missing")
+        self.key_state.setProperty("ok", "true" if has_key else "false")
+        self.key_state.style().unpolish(self.key_state)
+        self.key_state.style().polish(self.key_state)
+
+    def set_selected(self, on: bool) -> None:
+        self.setProperty("selected", "true" if on else "false")
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.tick.setText("✓" if on else "")
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.picked.emit(self.engine_key)
+        super().mousePressEvent(e)
+
+
 # ---------------------------------------------------------------- main window
 class MainWindow(QWidget):
     def __init__(self, controller, cfg, parent=None):
@@ -254,7 +362,7 @@ class MainWindow(QWidget):
         titles.setSpacing(0)
         brand = QLabel("DICTATE")
         brand.setObjectName("brand")
-        sub = QLabel("voice typing · no key needed")
+        sub = QLabel("voice typing · top 3 engines")
         sub.setObjectName("brandsub")
         titles.addWidget(brand)
         titles.addWidget(sub)
@@ -313,15 +421,14 @@ class MainWindow(QWidget):
         idx = self.lang_combo.findData(self.cfg.language)
         self.lang_combo.setCurrentIndex(idx if idx >= 0 else 0)
         self.lang_combo.currentIndexChanged.connect(self._on_lang_changed)
-        self.lang_combo.setToolTip(
-            "Auto detect listens with Hindi + English recognizers together and "
-            "types whichever language you actually spoke — English in English, "
-            "Hindi in देवनागरी.\n"
-            "Hinglish (Roman English) always types Roman letters; हिन्दी (Hindi) "
-            "always types देवनागरी."
-        )
+        self.lang_combo.setToolTip(LANG_TOOLTIP)
         lang_row.addWidget(self.lang_combo, 1)
         v.addLayout(lang_row)
+        self.lang_note = QLabel("")
+        self.lang_note.setObjectName("hint")
+        self.lang_note.setWordWrap(True)
+        self.lang_note.hide()
+        v.addWidget(self.lang_note)
 
         # transcript
         self.transcript = QTextEdit()
@@ -355,9 +462,9 @@ class MainWindow(QWidget):
     # --------------------------------------------------------- settings page
     def _build_settings(self) -> QWidget:
         w = QWidget()
-        v = QVBoxLayout(w)
-        v.setContentsMargins(24, 18, 24, 20)
-        v.setSpacing(12)
+        outer = QVBoxLayout(w)
+        outer.setContentsMargins(24, 18, 24, 12)
+        outer.setSpacing(8)
 
         bar = DragBar()
         h = QHBoxLayout(bar)
@@ -372,7 +479,25 @@ class MainWindow(QWidget):
         sec.setObjectName("section")
         h.addWidget(sec)
         h.addStretch(1)
-        v.addWidget(bar)
+        outer.addWidget(bar)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }"
+            "QScrollArea > QWidget { background: transparent; }"
+            "QScrollArea > QWidget > QWidget { background: transparent; }"
+        )
+        scroll.viewport().setAutoFillBackground(False)
+        inner = QWidget()
+        scroll.setWidget(inner)
+        outer.addWidget(scroll, 1)
+
+        v = QVBoxLayout(inner)
+        v.setContentsMargins(0, 0, 6, 8)
+        v.setSpacing(12)
 
         # shortcut
         v.addWidget(self._section("SHORTCUT"))
@@ -411,23 +536,34 @@ class MainWindow(QWidget):
         v.addWidget(mic_hint)
 
         v.addWidget(self._divider())
-        v.addWidget(self._section("SPEECH ENGINE"))
-
-        from .speech import find_browser
-
-        browser = find_browser(self.cfg.browser)
-        eng = QLabel("Chrome Web Speech — the same engine claude.ai's mic uses. No API key, no login. It never stops on its own when you pause.")
+        v.addWidget(self._section("DICTATION ENGINE"))
+        eng = QLabel("Top 3 engines, most accurate first. Pick the one you want — cloud engines need an API key, Chrome works with no key.")
         eng.setObjectName("hint")
         eng.setWordWrap(True)
         v.addWidget(eng)
 
+        self.engine_cards: dict[str, EngineCard] = {}
+        for meta in ENGINES:
+            card = EngineCard(meta, self.cfg)
+            card.picked.connect(self.ctl.set_engine)
+            card.keyEdited.connect(self.ctl.set_engine_key)
+            card.set_selected(meta["key"] == self.cfg.engine)
+            self.engine_cards[meta["key"]] = card
+            v.addWidget(card)
+
+        self._apply_engine_language_lock()
+
+        from .speech import find_browser
+
+        browser = find_browser(self.cfg.browser)
         bpath = QLabel(("Browser: " + browser) if browser else "Browser: Chrome / Edge not found")
         bpath.setObjectName("hint")
         bpath.setWordWrap(True)
         v.addWidget(bpath)
 
-        v.addStretch(1)
-        ver = QLabel(f"dictate  v1.2  ·  {self.cfg.stats_chars} chars dictated so far")
+        from . import __version__
+
+        ver = QLabel(f"dictate  v{__version__}  ·  {self.cfg.stats_chars} chars dictated so far")
         ver.setObjectName("hint")
         v.addWidget(ver)
         return w
@@ -568,6 +704,26 @@ class MainWindow(QWidget):
             self.lang_combo.blockSignals(True)
             self.lang_combo.setCurrentIndex(idx)
             self.lang_combo.blockSignals(False)
+
+    def set_engine_checked(self, key: str) -> None:
+        for k, card in getattr(self, "engine_cards", {}).items():
+            card.set_selected(k == key)
+        self._apply_engine_language_lock()
+
+    def _apply_engine_language_lock(self) -> None:
+        if not hasattr(self, "lang_combo"):
+            return
+        meta = engine_meta(self.cfg.engine)
+        cloud = bool(meta["needs_key"])
+        self.lang_combo.setEnabled(not cloud)
+        self.lang_combo.setToolTip(LANG_LOCKED_TOOLTIP if cloud else LANG_TOOLTIP)
+        note = getattr(self, "lang_note", None)
+        if note is not None:
+            if cloud:
+                note.setText(f"{meta['name']} detects Hindi / English on its own — the picker applies to Chrome Web Speech.")
+                note.show()
+            else:
+                note.hide()
 
     def closeEvent(self, e):
         # X / Alt+F4 tucks the window into the tray; quitting is tray/pill menu,

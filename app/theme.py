@@ -72,6 +72,11 @@ QComboBox#lang:hover, QComboBox#lang:focus,
 QComboBox#mic:hover, QComboBox#mic:focus {{
     border-color: {ACCENT};
 }}
+QComboBox#lang:disabled {{
+    color: #55556a;
+    background: #0f0f16;
+    border-color: #1b1b26;
+}}
 QComboBox#lang::drop-down, QComboBox#mic::drop-down {{
     border: none;
     width: 26px;
@@ -139,6 +144,69 @@ QLabel#section {{
 QLabel#hint {{
     font-size: 11px;
     color: {DIM};
+}}
+
+/* dictation engine cards — ranked picker (1 = most accurate) */
+QFrame#engineCard {{
+    background: {CARD2};
+    border: 1px solid {BORDER};
+    border-radius: 12px;
+}}
+QFrame#engineCard:hover {{
+    border-color: #33334a;
+}}
+QFrame#engineCard[selected="true"] {{
+    border-color: {ACCENT};
+    background: #1b1317;
+}}
+QLabel#engineName {{
+    font-size: 12px;
+    font-weight: 600;
+    color: {TEXT};
+}}
+QLabel#badge {{
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    border-radius: 7px;
+    padding: 2px 8px;
+    background: #22222e;
+    color: {DIM};
+    border: 1px solid {BORDER};
+}}
+QLabel#badge[rank="1"] {{
+    background: rgba(224,120,86,0.18);
+    color: {ACCENT_HI};
+    border: 1px solid rgba(224,120,86,0.45);
+}}
+QLabel#badge[rank="2"] {{
+    background: rgba(61,220,151,0.14);
+    color: {GREEN};
+    border: 1px solid rgba(61,220,151,0.35);
+}}
+QLabel#tick {{
+    font-size: 12px;
+    font-weight: 700;
+    color: {ACCENT_HI};
+}}
+QLineEdit#key {{
+    background: #0d0d13;
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 11px;
+    color: {TEXT};
+    selection-background-color: {ACCENT};
+}}
+QLineEdit#key:focus {{
+    border-color: {ACCENT};
+}}
+QLabel#keyState {{
+    font-size: 10px;
+    color: {DIM};
+}}
+QLabel#keyState[ok="true"] {{
+    color: {GREEN};
 }}
 
 QPushButton#keybind {{

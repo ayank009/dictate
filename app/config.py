@@ -28,6 +28,54 @@ DEFAULT_LANGUAGE = "auto"
 # bump when a saved config needs a one-time migration on load
 CONFIG_VERSION = 2
 
+# -------------------------------------------------------------------- engines
+# Ranked dictation engines, most accurate first.  The app still defaults to
+# Chrome because it needs no key and types live — the ranking is shown in
+# Settings so the operator can pick the accuracy he wants.
+#
+# Rank 1/2 are cloud batch engines: audio is cut into ~2.5-8 s chunks and each
+# chunk is transcribed by the provider, so text lands a few seconds behind.
+# Rank 3 is the Chrome Web Speech path (live word-by-word, no key).
+ENGINES: list[dict] = [
+    {
+        "key": "openai",
+        "name": "OpenAI · GPT-4o transcribe",
+        "badge": "Recommended",
+        "rank": 1,
+        "needs_key": True,
+        "note": "Highest accuracy on clean speech. Hindi comes back in देवनागरी, "
+                "English in English. Needs an OpenAI API key; text lands in ~4 s chunks.",
+    },
+    {
+        "key": "gemini",
+        "name": "Google · Gemini 2.5 Flash",
+        "badge": "2nd",
+        "rank": 2,
+        "needs_key": True,
+        "note": "Very accurate multilingual transcription. Needs a Google AI Studio "
+                "API key; text lands in ~4 s chunks.",
+    },
+    {
+        "key": "chrome",
+        "name": "Chrome Web Speech",
+        "badge": "3rd",
+        "rank": 3,
+        "needs_key": False,
+        "note": "No key, no login, live word-by-word. Best for Hinglish Roman typing; "
+                "lower accuracy than the cloud engines on noisy audio.",
+    },
+]
+
+ENGINE_KEYS: list[str] = [e["key"] for e in ENGINES]
+DEFAULT_ENGINE = "chrome"
+
+
+def engine_meta(key: str) -> dict:
+    for e in ENGINES:
+        if e["key"] == key:
+            return e
+    return ENGINES[-1]
+
 _LANGUAGE_ROWS: list[tuple[str, str, str]] = [
     # quick picks
     ("auto", "auto", "Auto detect (Hindi / English)"),
@@ -159,6 +207,10 @@ def language_label(key: str) -> str:
 
 @dataclass
 class Config:
+    # dictation engine — "chrome" (no key, live) | "openai" | "gemini"
+    engine: str = DEFAULT_ENGINE
+    openai_key: str = ""
+    gemini_key: str = ""
     # speech — key from LANGUAGES; default is Auto (Hindi/English detect)
     language: str = DEFAULT_LANGUAGE
     # mic capture
@@ -220,5 +272,7 @@ class Config:
         if lang not in LANGUAGES:
             lang = DEFAULT_LANGUAGE
         c.language = lang
+        if c.engine not in ENGINE_KEYS:
+            c.engine = DEFAULT_ENGINE
         c.config_version = CONFIG_VERSION
         return c

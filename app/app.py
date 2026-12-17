@@ -2,18 +2,28 @@
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import logging
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QPoint, QPointF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from .config import Config, language_label, speech_code
+from .cloud import CloudTranscriber
+from .config import (
+    Config,
+    ENGINES,
+    ENGINE_KEYS,
+    engine_meta,
+    language_label,
+    speech_code,
+)
 from .inject import Typer
 from .main_window import MainWindow
 from .paths import resource, startup_lnk
@@ -199,6 +209,9 @@ class Controller(QObject):
     sig_result = Signal(str, str)
     sig_error = Signal(str)
     sig_event = Signal(str)
+    sig_audio = Signal(str, int)          # base64 int16 pcm, seq
+    sig_cloud_text = Signal(int, str)     # session gen, transcript
+    sig_cloud_error = Signal(int, str)    # session gen, short reason
 
     sig_toggle = Signal()
     sig_start = Signal()
@@ -224,9 +237,16 @@ class Controller(QObject):
         self._stats_dirty = False
         self._hold_started = False
         self._tray_notified = False
+        self._cloud_gen = 0
+        self._stopping = False
+        self._drain_deadline = 0.0
 
         self.typer = Typer(cfg.chunk_chars, cfg.chunk_delay_ms)
         self.hotkeys = HotkeyManager()
+        self.cloud = CloudTranscriber(
+            on_text=self.sig_cloud_text.emit,
+            on_error=self.sig_cloud_error.emit,
+        )
 
         self.speech = SpeechHost(
             browser=find_browser(cfg.browser) or None,
@@ -236,6 +256,7 @@ class Controller(QObject):
             on_error=self.sig_error.emit,
             on_event=self.sig_event.emit,
             on_mics=self.sig_mics.emit,
+            on_audio=self.sig_audio.emit,
         )
 
         self.win = MainWindow(self, cfg)
@@ -253,6 +274,9 @@ class Controller(QObject):
         self.sig_result.connect(self._on_result)
         self.sig_error.connect(self._on_error)
         self.sig_event.connect(self._on_event)
+        self.sig_audio.connect(self._on_audio)
+        self.sig_cloud_text.connect(self._on_cloud_text)
+        self.sig_cloud_error.connect(self._on_cloud_error)
         self.sig_toggle.connect(self.toggle)
         self.sig_start.connect(self.start_listening)
         self.sig_stop.connect(self.stop_listening)
@@ -354,9 +378,26 @@ class Controller(QObject):
 
     # ----------------------------------------------------------- control api
     def control_state(self) -> dict:
+        meta = engine_meta(self.cfg.engine)
         return {
             "listening": self.active,
             "ready": self.ready,
+            "engine": self.cfg.engine,
+            "engine_name": meta["name"],
+            "engine_badge": meta["badge"],
+            "engine_rank": meta["rank"],
+            "has_openai_key": bool((self.cfg.openai_key or "").strip()),
+            "has_gemini_key": bool((self.cfg.gemini_key or "").strip()),
+            "engines": [
+                {
+                    "key": e["key"],
+                    "name": e["name"],
+                    "badge": e["badge"],
+                    "rank": e["rank"],
+                    "needs_key": e["needs_key"],
+                }
+                for e in ENGINES
+            ],
             "language": self.cfg.language,
             "speech_lang": speech_code(self.cfg.language),
             "language_label": language_label(self.cfg.language),
@@ -412,37 +453,79 @@ class Controller(QObject):
 
     # --------------------------------------------------------------- actions
     def toggle(self) -> None:
+        if self._stopping:
+            return
         if self.active:
             self.stop_listening()
         else:
             self.start_listening()
 
     def start_listening(self) -> None:
-        if self.active:
+        if self.active or self._stopping:
+            return
+        meta = engine_meta(self.cfg.engine)
+        key = self._engine_key()
+        if meta["needs_key"] and not key:
+            msg = f"{meta['name']} needs an API key — Settings › Dictation engine"
+            self.win.flash(msg, 5000)
+            self._notify(msg)
             return
         code = speech_code(self.cfg.language)
         log.info(
-            "start listening lang=%s (%s -> %s) vad=%s mic=%r",
-            self.cfg.language, language_label(self.cfg.language), code,
+            "start listening engine=%s lang=%s (%s -> %s) vad=%s mic=%r",
+            self.cfg.engine, self.cfg.language, language_label(self.cfg.language), code,
             self.cfg.vad_mode, self.cfg.mic_device or "default",
         )
         self.active = True
         self.sess = ""
         self.interim = ""
+        self._stopping = False
         self.typer = Typer(self.cfg.chunk_chars, self.cfg.chunk_delay_ms)
         self.typing_self = self._foreground_is_mine()
-        self.speech.start_listening(code, vad=self.cfg.vad_mode, mic=self.cfg.mic_device)
+        if self.cfg.engine != "chrome":
+            self._cloud_gen = self.cloud.new_session()
+            self.cloud.configure(self.cfg.engine, key)
+        self.speech.start_listening(
+            code, vad=self.cfg.vad_mode, mic=self.cfg.mic_device, engine=self.cfg.engine,
+        )
         self.win.set_listening(True)
         self.pill.set_listening(True)
+        if self.cfg.engine != "chrome":
+            self.win.set_status(f"{meta['name']} — speak, text lands in a few seconds", True)
 
     def stop_listening(self) -> None:
-        if not self.active:
+        if not self.active or self._stopping:
             return
-        log.info("stop listening chars=%d", len(self.sess))
-        self.active = False
+        log.info("stop listening chars=%d engine=%s", len(self.sess), self.cfg.engine)
         self._hold_started = False
         self.interim = ""
         self.speech.stop_listening()
+        self.win.set_listening(False)
+        self.pill.set_listening(False)
+        if self.cfg.engine != "chrome":
+            # the page flushes its last chunk on stop — give it time to arrive,
+            # then wait for the in-flight transcripts so the tail is not lost
+            self._stopping = True
+            self._drain_deadline = time.time() + 8.0
+            QTimer.singleShot(900, self._check_drain)
+            return
+        self._stopping = True
+        self._finish_stop()
+
+    def _check_drain(self) -> None:
+        if not self._stopping:
+            return
+        if self.cloud.pending() == 0 or time.time() >= self._drain_deadline:
+            self._finish_stop()
+            return
+        QTimer.singleShot(120, self._check_drain)
+
+    def _finish_stop(self) -> None:
+        if not self._stopping:
+            return
+        self._stopping = False
+        self.active = False
+        self.interim = ""
         if not self.typing_self:
             self.typer.commit(self.sess, force=True)
         if self._stats_dirty:
@@ -451,6 +534,48 @@ class Controller(QObject):
         self.win.set_listening(False)
         self.pill.set_listening(False)
         self._push_text()
+
+    def _engine_key(self) -> str:
+        if self.cfg.engine == "openai":
+            return (self.cfg.openai_key or "").strip()
+        if self.cfg.engine == "gemini":
+            return (self.cfg.gemini_key or "").strip()
+        return ""
+
+    def _notify(self, text: str) -> None:
+        if self._tray is None:
+            return
+        try:
+            self._tray.showMessage(
+                "dictate", text, QSystemTrayIcon.MessageIcon.Warning, 4000,
+            )
+        except Exception:
+            pass
+
+    def set_engine(self, key: str) -> None:
+        if key not in ENGINE_KEYS or key == self.cfg.engine:
+            return
+        self.cfg.engine = key
+        self.cfg.save()
+        log.info("engine -> %s", key)
+        self.win.set_engine_checked(key)
+        meta = engine_meta(key)
+        if self.active:
+            self.stop_listening()
+            self.win.flash(f"engine set to {meta['name']} — start again", 3500)
+        elif meta["needs_key"] and not self._engine_key():
+            self.win.flash(f"{meta['name']} — paste your API key below", 4000)
+
+    def set_engine_key(self, engine: str, key: str) -> None:
+        key = (key or "").strip()
+        if engine == "openai":
+            self.cfg.openai_key = key
+        elif engine == "gemini":
+            self.cfg.gemini_key = key
+        else:
+            return
+        self.cfg.save()
+        log.info("%s key %s", engine, "set" if key else "cleared")
 
     def set_language(self, key: str) -> None:
         self.cfg.language = key
@@ -544,9 +669,41 @@ class Controller(QObject):
             self.win.flash("Web Speech not available — update Chrome", 5000)
 
     def _on_page_state(self, listening: bool) -> None:
-        if not listening and self.active:
+        if not listening and self.active and not self._stopping:
             log.info("page stopped while active -> stop")
             self.stop_listening()
+
+    def _on_audio(self, pcm_b64: str, seq: int) -> None:
+        if not pcm_b64 or self.cfg.engine == "chrome":
+            return
+        try:
+            pcm = base64.b64decode(pcm_b64)
+        except Exception:
+            log.warning("bad audio chunk seq=%s", seq)
+            return
+        if pcm:
+            self.cloud.feed(self._cloud_gen, pcm)
+
+    def _on_cloud_text(self, gen: int, text: str) -> None:
+        if gen != self._cloud_gen:
+            return
+        self._on_result(text, "")
+        if self._stopping and self.cloud.pending() == 0:
+            self._finish_stop()
+
+    def _on_cloud_error(self, gen: int, msg: str) -> None:
+        if gen != self._cloud_gen:
+            return
+        log.warning("cloud engine error: %s", msg)
+        if "key rejected" in msg:
+            self.win.flash("API key rejected — check Settings", 5000)
+            if self.active:
+                self.stop_listening()
+            return
+        if "rate limit" in msg or "quota" in msg:
+            self.win.flash("cloud engine rate-limited — try again shortly", 4000)
+            return
+        self.win.flash(f"{engine_meta(self.cfg.engine)['name']}: {msg}"[:90], 4000)
 
     def _on_result(self, final: str, interim: str) -> None:
         final = (final or "").strip()
