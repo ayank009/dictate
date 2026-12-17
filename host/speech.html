@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>dictate speech host</title>
+<!--
+  Runs inside a real Chrome window (launched by the dictate app).
+  Chrome is only used as a runtime for the Web Speech API — the same
+  recognition engine claude.ai's mic uses. No API key, no login.
+
+  Protocol (ws://127.0.0.1:8766):
+    in : {"cmd":"start","lang":"hi-IN"} | {"cmd":"stop"} | {"cmd":"setLang","lang":...}
+    out: {"type":"ready"} {"type":"event","name":...} {"type":"error","error":...}
+         {"type":"result","final":"...","interim":"..."} {"type":"state","listening":bool}
+-->
+<style>html,body{margin:0;background:#101014;color:#7a7a85;font:12px system-ui}</style>
+</head>
+<body>
+<div id="hud">speech host</div>
+<script>
+(() => {
+  const WS_URL = "ws://127.0.0.1:8766";
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+  let ws = null;
+  let rec = null;
+  let shouldListen = false;
+  let lang = "hi-IN";
+  let restartTimer = null;
+
+  const hud = document.getElementById("hud");
+
+  function send(o) {
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o));
+  }
+
+  function connect() {
+    ws = new WebSocket(WS_URL);
+    ws.onopen = () => {
+      send({ type: "ready", hasSR: !!SR });
+      hud.textContent = "connected";
+      // only report a positive state; the app owns the desired state and
+      // will send "start" on ready if it wants us listening
+      if (shouldListen) { start(); }
+    };
+    ws.onmessage = (ev) => {
+      let m;
+      try { m = JSON.parse(ev.data); } catch { return; }
+      if (m.cmd === "start") { if (m.lang) lang = m.lang; start(); }
+      else if (m.cmd === "stop") stop();
+      else if (m.cmd === "setLang") { lang = m.lang; if (rec) rec.lang = lang; }
+    };
+    ws.onclose = () => setTimeout(connect, 400);
+    ws.onerror = () => {};
+  }
+
+  function build() {
+    if (!SR) return null;
+    const r = new SR();
+    r.continuous = true;        // keep going through pauses
+    r.interimResults = true;    // word-by-word text
+    r.maxAlternatives = 1;
+    r.lang = lang;
+
+    r.onstart = () => { hud.textContent = "listening"; send({ type: "event", name: "start" }); };
+    r.onspeechstart = () => send({ type: "event", name: "speech" });
+    r.onspeechend = () => send({ type: "event", name: "silence" });
+
+    r.onerror = (e) => {
+      send({ type: "error", error: e.error || String(e) });
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+        shouldListen = false;
+        send({ type: "state", listening: false });
+      }
+    };
+
+    r.onend = () => {
+      send({ type: "event", name: "end" });
+      // Chrome ends the session after silence/network blips even with
+      // continuous=true. If we are meant to be listening, just restart.
+      if (shouldListen) {
+        clearTimeout(restartTimer);
+        restartTimer = setTimeout(() => {
+          if (!shouldListen) return;
+          try { r.lang = lang; r.start(); }
+          catch (err) { send({ type: "error", error: String(err) }); }
+        }, 120);
+      }
+    };
+
+    r.onresult = (e) => {
+      let interim = "";
+      let finals = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const res = e.results[i];
+        if (res.isFinal) finals += res[0].transcript;
+        else interim += res[0].transcript;
+      }
+      if (finals || interim) send({ type: "result", final: finals, interim });
+    };
+
+    return r;
+  }
+
+  function start() {
+    if (!SR) { send({ type: "error", error: "SpeechRecognition unavailable" }); return; }
+    shouldListen = true;
+    if (!rec) rec = build();
+    rec.lang = lang;
+    try {
+      rec.start();
+      send({ type: "state", listening: true });
+    } catch (e) {
+      // InvalidStateError = already running, which is fine
+      if (!String(e).includes("already started")) send({ type: "error", error: String(e) });
+    }
+  }
+
+  function stop() {
+    shouldListen = false;
+    clearTimeout(restartTimer);
+    if (rec) { try { rec.stop(); } catch (e) {} }
+    send({ type: "state", listening: false });
+    hud.textContent = "stopped";
+  }
+
+  connect();
+})();
+</script>
+</body>
+</html>

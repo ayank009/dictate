@@ -1,0 +1,22 @@
+# build output
+build/
+dist/
+*.spec
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# local-only files
+plugin/root.txt
+.probe-profile/
+*.log
+
+# OS
+Thumbs.db
+desktop.ini
+
+# CI workflow kept out until the token has workflow scope
+.github/

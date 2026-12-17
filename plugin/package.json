@@ -1,0 +1,11 @@
+{
+  "name": "opencode-dictate",
+  "private": true,
+  "type": "module",
+  "version": "2.0.0",
+  "description": "dictate — no-key voice typing (Chrome Web Speech engine). Toggles the local dictate app and exposes it to OpenCode as a command and a tool.",
+  "exports": {
+    ".": "./index.ts"
+  },
+  "dependencies": {}
+}
