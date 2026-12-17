@@ -9,13 +9,14 @@ if (-not (Test-Path ".venv\Scripts\python.exe")) {
 $py = ".\.venv\Scripts\python.exe"
 & $py -m pip install -r requirements.txt --quiet
 
-# icon (assets\dictate.ico) from the app's own mic glyph
+# icon (assets\dictate.ico + dictate.png) — drawn with Pillow
 & $py scripts\make_icon.py
 
 & .\.venv\Scripts\pyinstaller.exe --noconfirm --clean --onefile --noconsole `
     --name dictate `
     --icon "assets\dictate.ico" `
     --add-data "host;host" `
+    --add-data "assets;assets" `
     --hidden-import pynput.keyboard._win32 `
     --hidden-import pynput.mouse._win32 `
     run.py

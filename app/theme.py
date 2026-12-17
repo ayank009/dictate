@@ -58,18 +58,46 @@ QLabel#status[active="true"] {{
     color: {ACCENT_HI};
 }}
 
-QPushButton#lang {{
+/* language picker (QComboBox) — dark box + dark popup list, because the
+   * {{ color }} rule above would otherwise give white text on a light popup. */
+QComboBox#lang {{
     background: {CARD2};
     border: 1px solid {BORDER};
-    border-radius: 13px;
-    padding: 6px 12px;
-    font-size: 11px;
-    color: {DIM};
+    border-radius: 10px;
+    padding: 6px 10px;
+    font-size: 12px;
+    color: {TEXT};
 }}
-QPushButton#lang:hover {{ color: {TEXT}; }}
-QPushButton#lang:checked {{
-    background: rgba(224,120,86,0.16);
-    border: 1px solid {ACCENT};
+QComboBox#lang:hover, QComboBox#lang:focus {{
+    border-color: {ACCENT};
+}}
+QComboBox#lang::drop-down {{
+    border: none;
+    width: 26px;
+    background: transparent;
+}}
+QComboBox#lang::down-arrow {{
+    image: url(__CHEVRON__);
+    width: 12px;
+    height: 12px;
+}}
+QComboBox#lang QAbstractItemView {{
+    background: {CARD2};
+    color: {TEXT};
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+    outline: 0;
+    padding: 4px;
+    selection-background-color: rgba(224,120,86,0.22);
+    selection-color: {ACCENT_HI};
+}}
+QComboBox#lang QAbstractItemView::item {{
+    padding: 5px 8px;
+    min-height: 24px;
+    color: {TEXT};
+}}
+QComboBox#lang QAbstractItemView::item:selected {{
+    background: rgba(224,120,86,0.22);
     color: {ACCENT_HI};
 }}
 
@@ -170,4 +198,32 @@ QToolTip {{
     padding: 4px 8px;
     font-size: 11px;
 }}
+
+/* dark scrollbars (language popup, transcript) */
+QScrollBar:vertical {{
+    background: transparent;
+    width: 8px;
+    margin: 2px;
+}}
+QScrollBar::handle:vertical {{
+    background: #2e2e3d;
+    border-radius: 4px;
+    min-height: 24px;
+}}
+QScrollBar::handle:vertical:hover {{ background: #44445a; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+QScrollBar:horizontal {{ height: 0px; }}
 """
+
+
+def qss() -> str:
+    """QSS with the dropdown chevron image resolved to an absolute file path."""
+    try:
+        from .paths import resource
+
+        chev = resource("assets/chevron.png")
+        url = chev.as_posix() if chev.exists() else ""
+    except Exception:
+        url = ""
+    return QSS.replace("__CHEVRON__", url)

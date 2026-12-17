@@ -169,7 +169,7 @@ async function ensureApp(ctx?: Ctx, waitMs = 12000): Promise<{ state?: DictateSt
 function summarize(s: DictateState | undefined): string {
   if (!s) return "dictate: app not reachable"
   const mood = s.listening ? "listening" : s.ready ? "ready" : "starting"
-  return `dictate: ${mood} · lang ${s.language} · ${s.chars} chars so far`
+  return `dictate: ${mood} · lang ${s.language_label || s.language} · ${s.chars} chars so far`
 }
 
 // ------------------------------------------------------------------- plugin
@@ -194,7 +194,7 @@ const dictatePlugin = {
         })
         editor.add({
           name: "dictate-window",
-          description: "Bring up the dictate window (transcript, language chips, settings).",
+          description: "Bring up the dictate window (transcript, language picker, settings).",
           execute: async () => {
             await ensureApp(ctx)
             await ctrl("/show", 1200)

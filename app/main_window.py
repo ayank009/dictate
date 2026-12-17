@@ -8,7 +8,7 @@ import sys
 from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
-    QButtonGroup,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -294,25 +294,32 @@ class MainWindow(QWidget):
         self.status.setProperty("active", "false")
         v.addWidget(self.status)
 
-        # language chips
-        chips = QHBoxLayout()
-        chips.setSpacing(8)
-        chips.addStretch(1)
-        self._lang_group = QButtonGroup(self)
-        self._lang_group.setExclusive(True)
-        self._lang_buttons: dict[str, QPushButton] = {}
-        for code, label in LANGUAGES.items():
-            b = QPushButton(label)
-            b.setObjectName("lang")
-            b.setCheckable(True)
-            b.setCursor(Qt.PointingHandCursor)
-            b.setChecked(code == self.cfg.language)
-            b.clicked.connect(lambda _=False, c=code: self.ctl.set_language(c))
-            self._lang_group.addButton(b)
-            self._lang_buttons[code] = b
-            chips.addWidget(b)
-        chips.addStretch(1)
-        v.addLayout(chips)
+        # language picker — every language Chrome's Web Speech engine knows.
+        # Hinglish (Roman English) is the default; हिन्दी (Hindi) writes
+        # Devanagari instead.
+        lang_row = QHBoxLayout()
+        lang_row.setSpacing(8)
+        lang_lbl = QLabel("LANGUAGE")
+        lang_lbl.setObjectName("section")
+        lang_row.addWidget(lang_lbl)
+        self.lang_combo = QComboBox()
+        self.lang_combo.setObjectName("lang")
+        self.lang_combo.setCursor(Qt.PointingHandCursor)
+        self.lang_combo.setMaxVisibleItems(18)
+        self.lang_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.lang_combo.setMinimumContentsLength(22)
+        for key, (_code, label) in LANGUAGES.items():
+            self.lang_combo.addItem(label, key)
+        idx = self.lang_combo.findData(self.cfg.language)
+        self.lang_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.lang_combo.currentIndexChanged.connect(self._on_lang_changed)
+        self.lang_combo.setToolTip(
+            "Hinglish (Roman English) uses Chrome's Indian-English recognizer → "
+            "aap jo bologe wo Roman letters me type hoga.\n"
+            "हिन्दी (Hindi) uses the Hindi recognizer → देवनागरी में टाइप होगा."
+        )
+        lang_row.addWidget(self.lang_combo, 1)
+        v.addLayout(lang_row)
 
         # transcript
         self.transcript = QTextEdit()
@@ -401,7 +408,7 @@ class MainWindow(QWidget):
         v.addWidget(bpath)
 
         v.addStretch(1)
-        ver = QLabel(f"dictate  v1  ·  {self.cfg.stats_chars} chars dictated so far")
+        ver = QLabel(f"dictate  v1.1  ·  {self.cfg.stats_chars} chars dictated so far")
         ver.setObjectName("hint")
         v.addWidget(ver)
         return w
@@ -435,6 +442,11 @@ class MainWindow(QWidget):
         self.keybind.set_spec(self.cfg.hotkey)
         if not ok:
             self.flash("shortcut not set — key combo not supported")
+
+    def _on_lang_changed(self, index: int) -> None:
+        key = self.lang_combo.itemData(index)
+        if key and key != self.cfg.language:
+            self.ctl.set_language(key)
 
     def _copy(self) -> None:
         text = self.ctl.full_text()
@@ -496,9 +508,12 @@ class MainWindow(QWidget):
             self.transcript.setTextCursor(cur)
         self.count.setText(f"{len(done)} chars")
 
-    def set_language_checked(self, code: str) -> None:
-        if code in self._lang_buttons:
-            self._lang_buttons[code].setChecked(True)
+    def set_language_checked(self, key: str) -> None:
+        idx = self.lang_combo.findData(key)
+        if idx >= 0 and idx != self.lang_combo.currentIndex():
+            self.lang_combo.blockSignals(True)
+            self.lang_combo.setCurrentIndex(idx)
+            self.lang_combo.blockSignals(False)
 
     def closeEvent(self, e):
         e.ignore()

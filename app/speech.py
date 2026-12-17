@@ -176,7 +176,7 @@ class SpeechHost:
         self._last_seen = time.time()
         self._last_launch = 0.0
         self._want_listen = False
-        self._want_lang = "hi-IN"
+        self._want_lang = "en-IN"          # Hinglish (Roman English) default
         self._bind_failed = False
 
     # ------------------------------------------------------------- lifecycle

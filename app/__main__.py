@@ -96,16 +96,21 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             pass
 
+    from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
 
     from .app import Controller
     from .config import Config
-    from .theme import QSS
+    from .paths import resource
+    from .theme import qss
 
     app = QApplication(sys.argv[:1])
     app.setApplicationName("dictate")
+    icon_path = resource("assets/dictate.ico")
+    if icon_path.exists():
+        app.setWindowIcon(QIcon(str(icon_path)))
     app.setQuitOnLastWindowClosed(False)
-    app.setStyleSheet(QSS)
+    app.setStyleSheet(qss())
 
     cfg = Config.load()
 

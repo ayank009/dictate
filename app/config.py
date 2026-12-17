@@ -3,21 +3,155 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, fields
 
 from .paths import config_path
 
-LANGUAGES = {
-    "hi-IN": "Hinglish",
-    "en-IN": "English (IN)",
-    "en-US": "English (US)",
+# ------------------------------------------------------------------ languages
+# Every language Chrome's Web Speech API recognizes (same list as Google's
+# official speech demo).  Each row is (key, BCP-47 speech code, label).
+#
+# Why "hinglish" is its own key:
+#   - Chrome has NO Roman-script Hindi model.  The en-IN (Indian English)
+#     recognizer is the one that hears Hinglish speech and writes it in
+#     Roman letters — so "Hinglish (Roman English)" drives en-IN.
+#   - hi-IN recognizes Hindi and writes Devanagari — so "हिन्दी (Hindi)"
+#     drives hi-IN.
+# Config stores the *key*; speech_code() maps it to what Chrome wants.
+DEFAULT_LANGUAGE = "hinglish"
+
+_LANGUAGE_ROWS: list[tuple[str, str, str]] = [
+    # quick picks
+    ("hinglish", "en-IN", "Hinglish (Roman English)"),
+    ("hi-IN", "hi-IN", "हिन्दी (Hindi)"),
+    ("en-US", "en-US", "English (United States)"),
+    ("en-GB", "en-GB", "English (United Kingdom)"),
+    ("en-AU", "en-AU", "English (Australia)"),
+    ("en-CA", "en-CA", "English (Canada)"),
+    ("en-NZ", "en-NZ", "English (New Zealand)"),
+    ("en-ZA", "en-ZA", "English (South Africa)"),
+    ("en-KE", "en-KE", "English (Kenya)"),
+    ("en-TZ", "en-TZ", "English (Tanzania)"),
+    ("en-GH", "en-GH", "English (Ghana)"),
+    ("en-NG", "en-NG", "English (Nigeria)"),
+    ("en-PH", "en-PH", "English (Philippines)"),
+    # the rest, alphabetical
+    ("af-ZA", "af-ZA", "Afrikaans"),
+    ("am-ET", "am-ET", "አማርኛ (Amharic)"),
+    ("az-AZ", "az-AZ", "Azərbaycanca (Azerbaijani)"),
+    ("bn-BD", "bn-BD", "বাংলা (Bengali, Bangladesh)"),
+    ("bn-IN", "bn-IN", "বাংলা (Bengali, India)"),
+    ("eu-ES", "eu-ES", "Euskara (Basque)"),
+    ("bg-BG", "bg-BG", "български (Bulgarian)"),
+    ("ca-ES", "ca-ES", "Català (Catalan)"),
+    ("cmn-Hans-CN", "cmn-Hans-CN", "中文 — 普通话 (Chinese, Simplified)"),
+    ("cmn-Hans-HK", "cmn-Hans-HK", "中文 — 普通话 (Chinese, Hong Kong)"),
+    ("cmn-Hant-TW", "cmn-Hant-TW", "中文 — 國語 (Chinese, Taiwan)"),
+    ("yue-Hant-HK", "yue-Hant-HK", "粵語 (Cantonese, Hong Kong)"),
+    ("hr-HR", "hr-HR", "Hrvatski (Croatian)"),
+    ("cs-CZ", "cs-CZ", "Čeština (Czech)"),
+    ("da-DK", "da-DK", "Dansk (Danish)"),
+    ("nl-NL", "nl-NL", "Nederlands (Dutch)"),
+    ("fil-PH", "fil-PH", "Filipino"),
+    ("fi-FI", "fi-FI", "Suomi (Finnish)"),
+    ("fr-FR", "fr-FR", "Français (French)"),
+    ("gl-ES", "gl-ES", "Galego (Galician)"),
+    ("ka-GE", "ka-GE", "ქართული (Georgian)"),
+    ("de-DE", "de-DE", "Deutsch (German)"),
+    ("el-GR", "el-GR", "Ελληνικά (Greek)"),
+    ("gu-IN", "gu-IN", "ગુજરાતી (Gujarati)"),
+    ("hu-HU", "hu-HU", "Magyar (Hungarian)"),
+    ("is-IS", "is-IS", "Íslenska (Icelandic)"),
+    ("id-ID", "id-ID", "Bahasa Indonesia (Indonesian)"),
+    ("it-IT", "it-IT", "Italiano (Italian, Italy)"),
+    ("it-CH", "it-CH", "Italiano (Italian, Switzerland)"),
+    ("ja-JP", "ja-JP", "日本語 (Japanese)"),
+    ("jv-ID", "jv-ID", "Basa Jawa (Javanese)"),
+    ("kn-IN", "kn-IN", "ಕನ್ನಡ (Kannada)"),
+    ("km-KH", "km-KH", "ភាសាខ្មែរ (Khmer)"),
+    ("ko-KR", "ko-KR", "한국어 (Korean)"),
+    ("lo-LA", "lo-LA", "ລາວ (Lao)"),
+    ("lv-LV", "lv-LV", "Latviešu (Latvian)"),
+    ("lt-LT", "lt-LT", "Lietuvių (Lithuanian)"),
+    ("ms-MY", "ms-MY", "Bahasa Melayu (Malay)"),
+    ("ml-IN", "ml-IN", "മലയാളം (Malayalam)"),
+    ("mr-IN", "mr-IN", "मराठी (Marathi)"),
+    ("ne-NP", "ne-NP", "नेपाली (Nepali)"),
+    ("nb-NO", "nb-NO", "Norsk bokmål (Norwegian)"),
+    ("pl-PL", "pl-PL", "Polski (Polish)"),
+    ("pt-BR", "pt-BR", "Português (Portuguese, Brazil)"),
+    ("pt-PT", "pt-PT", "Português (Portuguese, Portugal)"),
+    ("ro-RO", "ro-RO", "Română (Romanian)"),
+    ("ru-RU", "ru-RU", "Русский (Russian)"),
+    ("sr-RS", "sr-RS", "Српски (Serbian)"),
+    ("si-LK", "si-LK", "සිංහල (Sinhala)"),
+    ("sk-SK", "sk-SK", "Slovenčina (Slovak)"),
+    ("sl-SI", "sl-SI", "Slovenščina (Slovenian)"),
+    ("es-AR", "es-AR", "Español (Spanish, Argentina)"),
+    ("es-BO", "es-BO", "Español (Spanish, Bolivia)"),
+    ("es-CL", "es-CL", "Español (Spanish, Chile)"),
+    ("es-CO", "es-CO", "Español (Spanish, Colombia)"),
+    ("es-CR", "es-CR", "Español (Spanish, Costa Rica)"),
+    ("es-DO", "es-DO", "Español (Spanish, Dominican Republic)"),
+    ("es-EC", "es-EC", "Español (Spanish, Ecuador)"),
+    ("es-SV", "es-SV", "Español (Spanish, El Salvador)"),
+    ("es-GT", "es-GT", "Español (Spanish, Guatemala)"),
+    ("es-HN", "es-HN", "Español (Spanish, Honduras)"),
+    ("es-MX", "es-MX", "Español (Spanish, Mexico)"),
+    ("es-NI", "es-NI", "Español (Spanish, Nicaragua)"),
+    ("es-PA", "es-PA", "Español (Spanish, Panama)"),
+    ("es-PY", "es-PY", "Español (Spanish, Paraguay)"),
+    ("es-PE", "es-PE", "Español (Spanish, Peru)"),
+    ("es-PR", "es-PR", "Español (Spanish, Puerto Rico)"),
+    ("es-ES", "es-ES", "Español (Spanish, Spain)"),
+    ("es-US", "es-US", "Español (Spanish, United States)"),
+    ("es-UY", "es-UY", "Español (Spanish, Uruguay)"),
+    ("es-VE", "es-VE", "Español (Spanish, Venezuela)"),
+    ("su-ID", "su-ID", "Basa Sunda (Sundanese)"),
+    ("sw-KE", "sw-KE", "Kiswahili (Swahili, Kenya)"),
+    ("sw-TZ", "sw-TZ", "Kiswahili (Swahili, Tanzania)"),
+    ("sv-SE", "sv-SE", "Svenska (Swedish)"),
+    ("ta-IN", "ta-IN", "தமிழ் (Tamil, India)"),
+    ("ta-MY", "ta-MY", "தமிழ் (Tamil, Malaysia)"),
+    ("ta-SG", "ta-SG", "தமிழ் (Tamil, Singapore)"),
+    ("ta-LK", "ta-LK", "தமிழ் (Tamil, Sri Lanka)"),
+    ("te-IN", "te-IN", "తెలుగు (Telugu)"),
+    ("th-TH", "th-TH", "ภาษาไทย (Thai)"),
+    ("tr-TR", "tr-TR", "Türkçe (Turkish)"),
+    ("uk-UA", "uk-UA", "Українська (Ukrainian)"),
+    ("ur-IN", "ur-IN", "اُردُو (Urdu, India)"),
+    ("ur-PK", "ur-PK", "اُردُو (Urdu, Pakistan)"),
+    ("vi-VN", "vi-VN", "Tiếng Việt (Vietnamese)"),
+    ("zu-ZA", "zu-ZA", "IsiZulu (Zulu)"),
+]
+
+# key -> (speech code, label)
+LANGUAGES: dict[str, tuple[str, str]] = {
+    key: (code, label) for key, code, label in _LANGUAGE_ROWS
 }
+
+# v1 saved "en-IN" for its "English (IN)" chip, which actually produced Roman
+# Hinglish.  That behaviour is now the "hinglish" entry, so old configs land
+# on the right chip.  v1 "hi-IN" (labelled Hinglish, produced Devanagari) is
+# now honestly labelled Hindi and stays as-is.
+_LEGACY_KEYS = {"en-IN": "hinglish"}
+
+
+def speech_code(key: str) -> str:
+    """Config key -> BCP-47 code Chrome's SpeechRecognition expects."""
+    row = LANGUAGES.get(key)
+    return row[0] if row else LANGUAGES[DEFAULT_LANGUAGE][0]
+
+
+def language_label(key: str) -> str:
+    row = LANGUAGES.get(key)
+    return row[1] if row else LANGUAGES[DEFAULT_LANGUAGE][1]
 
 
 @dataclass
 class Config:
-    # speech
-    language: str = "hi-IN"            # hi-IN transcribes Hindi + English code-switching
+    # speech — key from LANGUAGES; default is Hinglish in Roman script
+    language: str = DEFAULT_LANGUAGE
     # typing
     type_live: bool = True             # words appear while you speak
     chunk_chars: int = 24
@@ -58,4 +192,8 @@ class Config:
         for k, v in raw.items():
             if k in known:
                 setattr(c, k, v)
+        lang = _LEGACY_KEYS.get(c.language, c.language)
+        if lang not in LANGUAGES:
+            lang = DEFAULT_LANGUAGE
+        c.language = lang
         return c

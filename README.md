@@ -18,8 +18,11 @@ code-switching, and never stops when you pause.
 - **Never stops on a pause.** `continuous = true` + automatic recognizer restart.
 - **Focus-safe pill.** A floating always-on-top mic pill that never steals focus,
   so text lands in the field you were already typing in.
-- **Hinglish first.** `hi-IN` default (Hindi + English code-switching), plus
-  `en-IN` and `en-US`.
+- **Hinglish default (Roman English).** The default is *Hinglish (Roman
+  English)* — speak Hindi + English mixed and it types Roman letters. Pick
+  *हिन्दी (Hindi)* for Devanagari, or any of the 100+ languages Chrome's Web
+  Speech engine supports (English variants, Tamil, Telugu, Bengali, Urdu,
+  Spanish, French, Japanese, Chinese…) from the language picker.
 - **No default shortcut.** Record your own combo in Settings; nothing is bound
   until you choose it.
 - **Tray + settings.** Start with Windows (optional), start minimized, type-live
@@ -51,8 +54,11 @@ admin.
 - **Mic** — click to start / stop listening.
 - **Pill** — click to toggle, drag to move, right-click for menu.
 - **Tray icon** — open window, settings, toggle, quit.
-- **Settings** — shortcut recorder, language chips, toggles. Everything saves
-  instantly and survives restarts.
+- **Language picker** — on the home screen. Hinglish (Roman English) is the
+  default; हिन्दी (Hindi) writes Devanagari; every Chrome Web Speech language
+  is listed.
+- **Settings** — shortcut recorder, toggles. Everything saves instantly and
+  survives restarts.
 - **Flags** — `--minimized` (pill/tray only), `--settings`, `--quit`.
 
 Data lives in `%LOCALAPPDATA%\dictate\` (`config.json`, `dictate.log`,

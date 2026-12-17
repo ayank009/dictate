@@ -9,7 +9,7 @@
   recognition engine claude.ai's mic uses. No API key, no login.
 
   Protocol (ws://127.0.0.1:8766):
-    in : {"cmd":"start","lang":"hi-IN"} | {"cmd":"stop"} | {"cmd":"setLang","lang":...}
+    in : {"cmd":"start","lang":"en-IN"} | {"cmd":"stop"} | {"cmd":"setLang","lang":...}
     out: {"type":"ready"} {"type":"event","name":...} {"type":"error","error":...}
          {"type":"result","final":"...","interim":"..."} {"type":"state","listening":bool}
 -->
@@ -25,7 +25,7 @@
   let ws = null;
   let rec = null;
   let shouldListen = false;
-  let lang = "hi-IN";
+  let lang = "en-IN";
   let restartTimer = null;
 
   const hud = document.getElementById("hud");

@@ -13,10 +13,10 @@ from PySide6.QtCore import QObject, QPoint, QPointF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from .config import Config
+from .config import Config, language_label, speech_code
 from .inject import Typer
 from .main_window import MainWindow
-from .paths import startup_lnk
+from .paths import resource, startup_lnk
 from .speech import ControlServer, SpeechHost, find_browser
 from .widgets import Pill, paint_mic
 
@@ -93,6 +93,14 @@ def _set_startup(enable: bool, minimized: bool = True) -> None:
 
 
 def _make_tray_icon() -> QIcon:
+    # use the real app icon (assets/dictate.ico) so tray, taskbar, shortcut
+    # and installer all show the same mark; paint a fallback if it's missing.
+    for name in ("assets/dictate.ico", "assets/dictate.png"):
+        p = resource(name)
+        if p.exists():
+            icon = QIcon(str(p))
+            if not icon.isNull():
+                return icon
     pm = QPixmap(64, 64)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
@@ -102,8 +110,8 @@ def _make_tray_icon() -> QIcon:
     grad.setColorAt(1.0, QColor("#c85f3a"))
     p.setPen(Qt.NoPen)
     p.setBrush(QBrush(grad))
-    p.drawEllipse(QPointF(32, 32), 30, 30)
-    paint_mic(p, 32, 33, 30, QColor("#ffffff"))
+    p.drawRoundedRect(4, 4, 56, 56, 14, 14)
+    paint_mic(p, 32, 33, 34, QColor("#ffffff"))
     p.end()
     return QIcon(pm)
 
@@ -291,6 +299,8 @@ class Controller(QObject):
             "listening": self.active,
             "ready": self.ready,
             "language": self.cfg.language,
+            "speech_lang": speech_code(self.cfg.language),
+            "language_label": language_label(self.cfg.language),
             "chars": self.cfg.stats_chars,
         }
 
@@ -328,13 +338,14 @@ class Controller(QObject):
     def start_listening(self) -> None:
         if self.active:
             return
-        log.info("start listening lang=%s", self.cfg.language)
+        code = speech_code(self.cfg.language)
+        log.info("start listening lang=%s (%s -> %s)", self.cfg.language, language_label(self.cfg.language), code)
         self.active = True
         self.sess = ""
         self.interim = ""
         self.typer = Typer(self.cfg.chunk_chars, self.cfg.chunk_delay_ms)
         self.typing_self = self._foreground_is_mine()
-        self.speech.start_listening(self.cfg.language)
+        self.speech.start_listening(code)
         self.win.set_listening(True)
         self.pill.set_listening(True)
 
@@ -354,12 +365,13 @@ class Controller(QObject):
         self.pill.set_listening(False)
         self._push_text()
 
-    def set_language(self, code: str) -> None:
-        self.cfg.language = code
+    def set_language(self, key: str) -> None:
+        self.cfg.language = key
         self.cfg.save()
+        code = speech_code(key)
         self.speech.set_language(code)
-        self.win.set_language_checked(code)
-        log.info("language -> %s", code)
+        self.win.set_language_checked(key)
+        log.info("language -> %s (%s -> %s)", key, language_label(key), code)
 
     def set_hotkey(self, spec: str) -> bool:
         old = self.cfg.hotkey
