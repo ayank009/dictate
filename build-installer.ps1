@@ -5,7 +5,7 @@ $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
 if (-not (Test-Path "dist\dictate.exe")) {
-    throw "dist\dictate.exe missing — run build.ps1 first"
+    throw "dist\dictate.exe missing - run build.ps1 first"
 }
 
 $iscc = @(

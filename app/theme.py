@@ -60,7 +60,7 @@ QLabel#status[active="true"] {{
 
 /* language picker (QComboBox) — dark box + dark popup list, because the
    * {{ color }} rule above would otherwise give white text on a light popup. */
-QComboBox#lang {{
+QComboBox#lang, QComboBox#mic {{
     background: {CARD2};
     border: 1px solid {BORDER};
     border-radius: 10px;
@@ -68,20 +68,21 @@ QComboBox#lang {{
     font-size: 12px;
     color: {TEXT};
 }}
-QComboBox#lang:hover, QComboBox#lang:focus {{
+QComboBox#lang:hover, QComboBox#lang:focus,
+QComboBox#mic:hover, QComboBox#mic:focus {{
     border-color: {ACCENT};
 }}
-QComboBox#lang::drop-down {{
+QComboBox#lang::drop-down, QComboBox#mic::drop-down {{
     border: none;
     width: 26px;
     background: transparent;
 }}
-QComboBox#lang::down-arrow {{
+QComboBox#lang::down-arrow, QComboBox#mic::down-arrow {{
     image: url(__CHEVRON__);
     width: 12px;
     height: 12px;
 }}
-QComboBox#lang QAbstractItemView {{
+QComboBox#lang QAbstractItemView, QComboBox#mic QAbstractItemView {{
     background: {CARD2};
     color: {TEXT};
     border: 1px solid {BORDER};
@@ -91,12 +92,12 @@ QComboBox#lang QAbstractItemView {{
     selection-background-color: rgba(224,120,86,0.22);
     selection-color: {ACCENT_HI};
 }}
-QComboBox#lang QAbstractItemView::item {{
+QComboBox#lang QAbstractItemView::item, QComboBox#mic QAbstractItemView::item {{
     padding: 5px 8px;
     min-height: 24px;
     color: {TEXT};
 }}
-QComboBox#lang QAbstractItemView::item:selected {{
+QComboBox#lang QAbstractItemView::item:selected, QComboBox#mic QAbstractItemView::item:selected {{
     background: rgba(224,120,86,0.22);
     color: {ACCENT_HI};
 }}

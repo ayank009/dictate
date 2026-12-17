@@ -116,6 +116,37 @@ def _make_tray_icon() -> QIcon:
     return QIcon(pm)
 
 
+class HoldTracker:
+    """Push-to-talk state machine: fires on_down once every combo key is held,
+    on_up the moment any combo key is let go. Keys are pynput canonical keys
+    (the same form keyboard.HotKey.parse returns)."""
+
+    def __init__(self, keys, on_down, on_up):
+        self.keys = set(keys)
+        self._down = on_down
+        self._up = on_up
+        self._pressed: set = set()
+        self.active = False
+
+    def press(self, key) -> None:
+        self._pressed.add(key)
+        if not self.active and self.keys <= self._pressed:
+            self.active = True
+            try:
+                self._down()
+            except Exception:
+                log.exception("hold-hotkey start callback failed")
+
+    def release(self, key) -> None:
+        self._pressed.discard(key)
+        if self.active and not (self.keys <= self._pressed):
+            self.active = False
+            try:
+                self._up()
+            except Exception:
+                log.exception("hold-hotkey stop callback failed")
+
+
 class HotkeyManager:
     def __init__(self):
         self._listener = None
@@ -128,13 +159,35 @@ class HotkeyManager:
                 pass
             self._listener = None
 
-    def apply(self, spec: str, callback) -> None:
+    def apply(self, spec: str, callback, hold: bool = False,
+              on_hold_start=None, on_hold_stop=None) -> None:
         self.stop()
         if not spec:
             return
         from pynput import keyboard
 
-        listener = keyboard.GlobalHotKeys({spec: callback})
+        if not hold:
+            listener = keyboard.GlobalHotKeys({spec: callback})
+            listener.daemon = True
+            listener.start()
+            self._listener = listener
+            return
+
+        # push-to-talk: GlobalHotKeys cannot see key release, so listen to the
+        # raw stream and track the combo keys ourselves.
+        tracker = HoldTracker(
+            keyboard.HotKey.parse(spec),
+            on_hold_start or (lambda: None),
+            on_hold_stop or (lambda: None),
+        )
+
+        def on_press(key, _listener=None):
+            tracker.press(listener.canonical(key))
+
+        def on_release(key, _listener=None):
+            tracker.release(listener.canonical(key))
+
+        listener = keyboard.Listener(on_press=on_press, on_release=on_release)
         listener.daemon = True
         listener.start()
         self._listener = listener
@@ -152,6 +205,9 @@ class Controller(QObject):
     sig_stop = Signal()
     sig_show = Signal()
     sig_quit = Signal()
+    sig_hold_start = Signal()
+    sig_hold_stop = Signal()
+    sig_mics = Signal(object)
 
     def __init__(self, cfg: Config, app: QApplication, minimized_override: bool | None = None):
         super().__init__()
@@ -166,6 +222,8 @@ class Controller(QObject):
         self.typing_self = False
         self._quitting = False
         self._stats_dirty = False
+        self._hold_started = False
+        self._tray_notified = False
 
         self.typer = Typer(cfg.chunk_chars, cfg.chunk_delay_ms)
         self.hotkeys = HotkeyManager()
@@ -177,6 +235,7 @@ class Controller(QObject):
             on_result=self.sig_result.emit,
             on_error=self.sig_error.emit,
             on_event=self.sig_event.emit,
+            on_mics=self.sig_mics.emit,
         )
 
         self.win = MainWindow(self, cfg)
@@ -199,6 +258,9 @@ class Controller(QObject):
         self.sig_stop.connect(self.stop_listening)
         self.sig_show.connect(self.show_window)
         self.sig_quit.connect(self.quit)
+        self.sig_hold_start.connect(self._on_hold_start)
+        self.sig_hold_stop.connect(self._on_hold_stop)
+        self.sig_mics.connect(self.win.set_mics)
 
     # ------------------------------------------------------------------ boot
     def start(self) -> None:
@@ -218,15 +280,12 @@ class Controller(QObject):
             # but never let it take the whole app down.
             log.exception("control server bind failed (port %s busy)", 8767)
 
-        if self.cfg.hotkey:
-            try:
-                self.hotkeys.apply(self.cfg.hotkey, lambda: self.sig_toggle.emit())
-            except Exception:
-                log.exception("bad saved hotkey %r", self.cfg.hotkey)
-                self.cfg.hotkey = ""
-                self.cfg.save()
-                self.win.keybind.set_spec("")
-                self.win.flash("saved shortcut was invalid — cleared", 3000)
+        if self.cfg.hotkey and not self._apply_hotkey():
+            log.warning("saved shortcut was invalid — cleared: %r", self.cfg.hotkey)
+            self.cfg.hotkey = ""
+            self.cfg.save()
+            self.win.keybind.set_spec("")
+            self.win.flash("saved shortcut was invalid — cleared", 3000)
 
         self._setup_tray()
         self._setup_pill()
@@ -301,6 +360,9 @@ class Controller(QObject):
             "language": self.cfg.language,
             "speech_lang": speech_code(self.cfg.language),
             "language_label": language_label(self.cfg.language),
+            "vad": bool(self.cfg.vad_mode),
+            "hotkey_hold": bool(self.cfg.hotkey_hold),
+            "mic": self.cfg.mic_device,
             "chars": self.cfg.stats_chars,
         }
 
@@ -310,9 +372,29 @@ class Controller(QObject):
         self.win.raise_()
         self.win.activateWindow()
 
+    def hide_window(self) -> None:
+        """X button / close event: tuck the window away, keep dictate alive
+        in the tray + pill. Quit lives in the tray / pill menu."""
+        self.win.hide()
+        if self._tray is not None and not self._tray_notified:
+            self._tray_notified = True
+            try:
+                self._tray.showMessage(
+                    "dictate",
+                    "Still running in the tray — click the icon to reopen.",
+                    QSystemTrayIcon.MessageIcon.Information,
+                    2500,
+                )
+            except Exception:
+                pass
+
     def show_settings(self) -> None:
         self.show_window()
         self.win.stack.setCurrentIndex(1)
+        self.speech.request_mics()
+
+    def request_mics(self) -> None:
+        self.speech.request_mics()
 
     def _foreground_is_mine(self) -> bool:
         try:
@@ -339,13 +421,17 @@ class Controller(QObject):
         if self.active:
             return
         code = speech_code(self.cfg.language)
-        log.info("start listening lang=%s (%s -> %s)", self.cfg.language, language_label(self.cfg.language), code)
+        log.info(
+            "start listening lang=%s (%s -> %s) vad=%s mic=%r",
+            self.cfg.language, language_label(self.cfg.language), code,
+            self.cfg.vad_mode, self.cfg.mic_device or "default",
+        )
         self.active = True
         self.sess = ""
         self.interim = ""
         self.typer = Typer(self.cfg.chunk_chars, self.cfg.chunk_delay_ms)
         self.typing_self = self._foreground_is_mine()
-        self.speech.start_listening(code)
+        self.speech.start_listening(code, vad=self.cfg.vad_mode, mic=self.cfg.mic_device)
         self.win.set_listening(True)
         self.pill.set_listening(True)
 
@@ -354,6 +440,7 @@ class Controller(QObject):
             return
         log.info("stop listening chars=%d", len(self.sess))
         self.active = False
+        self._hold_started = False
         self.interim = ""
         self.speech.stop_listening()
         if not self.typing_self:
@@ -373,21 +460,49 @@ class Controller(QObject):
         self.win.set_language_checked(key)
         log.info("language -> %s (%s -> %s)", key, language_label(key), code)
 
+    def _apply_hotkey(self) -> bool:
+        try:
+            self.hotkeys.apply(
+                self.cfg.hotkey,
+                lambda: self.sig_toggle.emit(),
+                hold=bool(self.cfg.hotkey_hold),
+                on_hold_start=lambda: self.sig_hold_start.emit(),
+                on_hold_stop=lambda: self.sig_hold_stop.emit(),
+            )
+            return True
+        except Exception as e:
+            log.warning("hotkey %r rejected: %s", self.cfg.hotkey, e)
+            return False
+
     def set_hotkey(self, spec: str) -> bool:
         old = self.cfg.hotkey
-        try:
-            self.hotkeys.apply(spec, lambda: self.sig_toggle.emit())
-        except Exception as e:
-            log.warning("hotkey %r rejected: %s", spec, e)
-            try:
-                self.hotkeys.apply(old, lambda: self.sig_toggle.emit())
-            except Exception:
-                pass
-            return False
         self.cfg.hotkey = spec
+        if not self._apply_hotkey():
+            self.cfg.hotkey = old
+            self._apply_hotkey()
+            return False
         self.cfg.save()
-        log.info("hotkey -> %r", spec)
+        log.info("hotkey -> %r hold=%s", spec, self.cfg.hotkey_hold)
         return True
+
+    def set_mic(self, device_id: str) -> None:
+        self.cfg.mic_device = device_id or ""
+        self.cfg.save()
+        self.speech.set_mic(self.cfg.mic_device)
+        log.info("mic -> %r", self.cfg.mic_device or "default")
+
+    def _on_hold_start(self) -> None:
+        if self.active:
+            self._hold_started = False
+            return
+        self._hold_started = True
+        self.start_listening()
+
+    def _on_hold_stop(self) -> None:
+        if self._hold_started:
+            self._hold_started = False
+            if self.active:
+                self.stop_listening()
 
     def set_option(self, key: str, val) -> None:
         if not hasattr(self.cfg, key):
@@ -405,6 +520,13 @@ class Controller(QObject):
             _set_startup(bool(val), self.cfg.start_minimized)
         elif key == "start_minimized" and self.cfg.start_with_windows:
             _set_startup(True, bool(val))
+        elif key == "vad_mode":
+            self.speech.set_vad(bool(val))
+            if self.active and not val:
+                self.win.set_status("listening — speak, I'll keep up", True)
+        elif key == "hotkey_hold":
+            if self.cfg.hotkey:
+                self._apply_hotkey()
 
     def clear_text(self) -> None:
         self.done_text = ""
@@ -459,10 +581,19 @@ class Controller(QObject):
     def _on_event(self, name: str) -> None:
         if not self.active:
             return
-        if name == "speech":
+        if name == "vad_speech":
+            if self.cfg.vad_mode:
+                self.win.set_status("mic on — hearing you…", True)
+        elif name == "vad_silence":
+            if self.cfg.vad_mode:
+                self.win.set_status("mic idle — speak to wake it", True)
+        elif name == "speech":
             self.win.set_status("hearing you…", True)
         elif name == "silence":
-            self.win.set_status("listening — speak, I'll keep up", True)
+            if self.cfg.vad_mode:
+                self.win.set_status("mic idle — speak to wake it", True)
+            else:
+                self.win.set_status("listening — speak, I'll keep up", True)
 
     def _push_text(self) -> None:
         self.win.set_text(self.done_text, self.interim if self.active else "")

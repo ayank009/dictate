@@ -13,16 +13,27 @@ code-switching, and never stops when you pause.
 ## Features
 
 - **No API key.** Chrome Web Speech does the recognition. Nothing to sign up for.
+- **Auto detect (Hindi / English) — default.** Two recognizers (Hindi + English)
+  listen together and the app picks, phrase by phrase, whichever language you
+  actually spoke: English speech types in English, Hindi speech types in
+  Devanagari — including a mix of both in one sentence. *Hinglish (Roman
+  English)*, *हिन्दी (Hindi)* and 100+ more languages stay in the picker.
 - **Live typing.** Words land while you speak; interim results are retracted and
   refined, final text stays.
 - **Never stops on a pause.** `continuous = true` + automatic recognizer restart.
+- **Voice-activated mic (optional).** Turn on *Mic only while I speak* and the
+  recognizer only receives audio while you are speaking — silence is gated out.
+  Off by default; normal mode keeps the mic open.
+- **Push-to-talk (optional).** Turn on *Hold shortcut to keep mic on* in Settings
+  and your shortcut becomes hold-to-talk: mic is live only while the combo is
+  held. Off by default — a tap still toggles.
+- **Microphone picker.** Choose which input device to use; echo cancellation,
+  noise suppression and auto gain are applied automatically.
+- **Hide to tray.** The ✕ button (or Alt+F4) tucks the window into the tray while
+  dictate keeps running. Quit from the tray / pill menu, `--quit`, or the control
+  API.
 - **Focus-safe pill.** A floating always-on-top mic pill that never steals focus,
   so text lands in the field you were already typing in.
-- **Hinglish default (Roman English).** The default is *Hinglish (Roman
-  English)* — speak Hindi + English mixed and it types Roman letters. Pick
-  *हिन्दी (Hindi)* for Devanagari, or any of the 100+ languages Chrome's Web
-  Speech engine supports (English variants, Tamil, Telugu, Bengali, Urdu,
-  Spanish, French, Japanese, Chinese…) from the language picker.
 - **No default shortcut.** Record your own combo in Settings; nothing is bound
   until you choose it.
 - **Tray + settings.** Start with Windows (optional), start minimized, type-live
@@ -53,11 +64,14 @@ admin.
 
 - **Mic** — click to start / stop listening.
 - **Pill** — click to toggle, drag to move, right-click for menu.
-- **Tray icon** — open window, settings, toggle, quit.
-- **Language picker** — on the home screen. Hinglish (Roman English) is the
-  default; हिन्दी (Hindi) writes Devanagari; every Chrome Web Speech language
-  is listed.
-- **Settings** — shortcut recorder, toggles. Everything saves instantly and
+- **Tray icon** — open window, settings, toggle, quit. Closing the window (✕ or
+  Alt+F4) hides it to the tray instead of quitting.
+- **Language picker** — on the home screen. *Auto detect (Hindi / English)* is the
+  default (English → English, Hindi → Devanagari, picked per phrase). *Hinglish
+  (Roman English)* always types Roman letters; *हिन्दी (Hindi)* always writes
+  Devanagari; every Chrome Web Speech language is listed.
+- **Settings** — shortcut recorder (toggle or hold-to-talk), voice-activated
+  mic toggle, mic device picker, toggles. Everything saves instantly and
   survives restarts.
 - **Flags** — `--minimized` (pill/tray only), `--settings`, `--quit`.
 
@@ -77,6 +91,12 @@ app (PySide6)  ──http 8765──►  host/speech.html   (hidden Chrome, off-
   dedicated profile. It is closed on quit; other Chrome windows are never touched.
 - The page runs `webkitSpeechRecognition` with `continuous` and `interimResults`,
   and restarts the recognizer on `onend`, so silence never ends a session.
+- In *Auto detect* mode the page runs two recognizers (hi-IN + en-IN) on the same
+  audio and scores each finalized phrase against small English/Hindi word lists
+  to pick the script; the other modes use a single recognizer.
+- With *Mic only while I speak* on, the raw mic feeds a local RMS voice detector
+  that opens/closes a gain gate in front of the recognizer's audio track, so the
+  recognizer only hears speech.
 - Recognized text is typed with `SendInput` (unicode) through a reconciler that
   backspaces interim text when the recognizer refines it.
 - If the dictate window itself is focused, text renders only into the in-app

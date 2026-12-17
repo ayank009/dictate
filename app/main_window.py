@@ -266,15 +266,15 @@ class MainWindow(QWidget):
         gear.setToolTip("Settings")
         gear.setFixedSize(32, 32)
         gear.setCursor(Qt.PointingHandCursor)
-        gear.clicked.connect(lambda: self.stack.setCurrentIndex(1))
+        gear.clicked.connect(self._open_settings)
         h.addWidget(gear)
 
         close = QPushButton("✕")
         close.setObjectName("icon")
-        close.setToolTip("Quit")
+        close.setToolTip("Hide to tray — dictate keeps running in the background")
         close.setFixedSize(32, 32)
         close.setCursor(Qt.PointingHandCursor)
-        close.clicked.connect(self.ctl.quit)
+        close.clicked.connect(self.ctl.hide_window)
         h.addWidget(close)
         v.addWidget(bar)
 
@@ -295,8 +295,8 @@ class MainWindow(QWidget):
         v.addWidget(self.status)
 
         # language picker — every language Chrome's Web Speech engine knows.
-        # Hinglish (Roman English) is the default; हिन्दी (Hindi) writes
-        # Devanagari instead.
+        # Auto detect (Hindi/English per phrase) is the default; Hinglish
+        # (Roman English) and हिन्दी (Hindi) stay one click away.
         lang_row = QHBoxLayout()
         lang_row.setSpacing(8)
         lang_lbl = QLabel("LANGUAGE")
@@ -314,9 +314,11 @@ class MainWindow(QWidget):
         self.lang_combo.setCurrentIndex(idx if idx >= 0 else 0)
         self.lang_combo.currentIndexChanged.connect(self._on_lang_changed)
         self.lang_combo.setToolTip(
-            "Hinglish (Roman English) uses Chrome's Indian-English recognizer → "
-            "aap jo bologe wo Roman letters me type hoga.\n"
-            "हिन्दी (Hindi) uses the Hindi recognizer → देवनागरी में टाइप होगा."
+            "Auto detect listens with Hindi + English recognizers together and "
+            "types whichever language you actually spoke — English in English, "
+            "Hindi in देवनागरी.\n"
+            "Hinglish (Roman English) always types Roman letters; हिन्दी (Hindi) "
+            "always types देवनागरी."
         )
         lang_row.addWidget(self.lang_combo, 1)
         v.addLayout(lang_row)
@@ -382,14 +384,31 @@ class MainWindow(QWidget):
         hint.setWordWrap(True)
         v.addWidget(hint)
 
+        self._toggles: dict[str, ToggleSwitch] = {}
+        v.addLayout(self._toggle_row("Hold shortcut to keep mic on (push-to-talk)", "hotkey_hold"))
+
         v.addWidget(self._divider())
         v.addWidget(self._section("GENERAL"))
-
-        self._toggles: dict[str, ToggleSwitch] = {}
         v.addLayout(self._toggle_row("Type live while I speak", "type_live"))
+        v.addLayout(self._toggle_row("Mic only while I speak (voice activated)", "vad_mode"))
         v.addLayout(self._toggle_row("Floating mic pill", "pill_enabled"))
         v.addLayout(self._toggle_row("Start with Windows", "start_with_windows"))
         v.addLayout(self._toggle_row("Start minimized", "start_minimized"))
+
+        v.addWidget(self._divider())
+        v.addWidget(self._section("MICROPHONE"))
+        self.mic_combo = QComboBox()
+        self.mic_combo.setObjectName("mic")
+        self.mic_combo.setCursor(Qt.PointingHandCursor)
+        self.mic_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.mic_combo.setMinimumContentsLength(24)
+        self.mic_combo.addItem("System default microphone", "")
+        self.mic_combo.currentIndexChanged.connect(self._on_mic_changed)
+        v.addWidget(self.mic_combo)
+        mic_hint = QLabel("Pick the input device. Echo cancellation, noise suppression and auto gain stay on automatically for cleaner recognition.")
+        mic_hint.setObjectName("hint")
+        mic_hint.setWordWrap(True)
+        v.addWidget(mic_hint)
 
         v.addWidget(self._divider())
         v.addWidget(self._section("SPEECH ENGINE"))
@@ -408,7 +427,7 @@ class MainWindow(QWidget):
         v.addWidget(bpath)
 
         v.addStretch(1)
-        ver = QLabel(f"dictate  v1.1  ·  {self.cfg.stats_chars} chars dictated so far")
+        ver = QLabel(f"dictate  v1.2  ·  {self.cfg.stats_chars} chars dictated so far")
         ver.setObjectName("hint")
         v.addWidget(ver)
         return w
@@ -437,6 +456,10 @@ class MainWindow(QWidget):
         return row
 
     # ---------------------------------------------------------------- actions
+    def _open_settings(self) -> None:
+        self.stack.setCurrentIndex(1)
+        self.ctl.request_mics()
+
     def _on_hotkey(self, spec: str) -> None:
         ok = self.ctl.set_hotkey(spec)
         self.keybind.set_spec(self.cfg.hotkey)
@@ -447,6 +470,37 @@ class MainWindow(QWidget):
         key = self.lang_combo.itemData(index)
         if key and key != self.cfg.language:
             self.ctl.set_language(key)
+
+    def _on_mic_changed(self, index: int) -> None:
+        if not hasattr(self, "mic_combo"):
+            return
+        device = self.mic_combo.itemData(index) or ""
+        if device != self.cfg.mic_device:
+            self.ctl.set_mic(device)
+
+    def set_mics(self, devices) -> None:
+        if not hasattr(self, "mic_combo"):
+            return
+        current = self.cfg.mic_device or ""
+        self.mic_combo.blockSignals(True)
+        self.mic_combo.clear()
+        self.mic_combo.addItem("System default microphone", "")
+        seen = set()
+        for d in devices or []:
+            if not isinstance(d, dict):
+                continue
+            did = d.get("id") or ""
+            label = (d.get("label") or "").strip() or "Microphone"
+            if not did or did in seen:
+                continue
+            seen.add(did)
+            self.mic_combo.addItem(label, did)
+        idx = self.mic_combo.findData(current)
+        if idx < 0 and current:
+            self.mic_combo.addItem(f"{current[:18]}… (not connected)", current)
+            idx = self.mic_combo.count() - 1
+        self.mic_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.mic_combo.blockSignals(False)
 
     def _copy(self) -> None:
         text = self.ctl.full_text()
@@ -516,5 +570,10 @@ class MainWindow(QWidget):
             self.lang_combo.blockSignals(False)
 
     def closeEvent(self, e):
+        # X / Alt+F4 tucks the window into the tray; quitting is tray/pill menu,
+        # --quit or POST /quit only.
+        if getattr(self.ctl, "_quitting", False):
+            e.accept()
+            return
         e.ignore()
-        self.ctl.quit()
+        self.ctl.hide_window()

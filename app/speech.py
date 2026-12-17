@@ -159,13 +159,14 @@ class ControlServer:
 class SpeechHost:
     def __init__(self, browser: str | None = None,
                  on_ready=None, on_state=None, on_result=None,
-                 on_error=None, on_event=None):
+                 on_error=None, on_event=None, on_mics=None):
         self.browser = browser or find_browser()
         self.on_ready = on_ready or (lambda *a: None)
         self.on_state = on_state or (lambda *a: None)
         self.on_result = on_result or (lambda *a: None)
         self.on_error = on_error or (lambda *a: None)
         self.on_event = on_event or (lambda *a: None)
+        self.on_mics = on_mics or (lambda *a: None)
 
         self._client = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -176,7 +177,10 @@ class SpeechHost:
         self._last_seen = time.time()
         self._last_launch = 0.0
         self._want_listen = False
-        self._want_lang = "en-IN"          # Hinglish (Roman English) default
+        self._want_lang = "auto"           # Auto detect (Hindi / English) default
+        self._want_vad = False
+        self._want_mic = ""
+        self._want_mics = False
         self._bind_failed = False
 
     # ------------------------------------------------------------- lifecycle
@@ -222,7 +226,10 @@ class SpeechHost:
                 if t == "ready":
                     self.on_ready(bool(m.get("hasSR")))
                     if self._want_listen:
-                        await ws.send(json.dumps({"cmd": "start", "lang": self._want_lang}))
+                        await ws.send(json.dumps(self._start_payload()))
+                    if self._want_mics:
+                        self._want_mics = False
+                        await ws.send(json.dumps({"cmd": "listMics"}))
                 elif t == "result":
                     self.on_result(m.get("final", ""), m.get("interim", ""))
                 elif t == "state":
@@ -231,6 +238,8 @@ class SpeechHost:
                     self.on_error(m.get("error", "unknown"))
                 elif t == "event":
                     self.on_event(m.get("name", ""))
+                elif t == "mics":
+                    self.on_mics(m.get("devices", []))
         except Exception:
             pass
         finally:
@@ -316,11 +325,23 @@ class SpeechHost:
             time.sleep(0.1)
         return self._client is not None
 
-    def start_listening(self, lang: str) -> bool:
+    def _start_payload(self) -> dict:
+        return {
+            "cmd": "start",
+            "lang": self._want_lang,
+            "vad": bool(self._want_vad),
+            "mic": self._want_mic or "",
+        }
+
+    def start_listening(self, lang: str, vad: bool | None = None, mic: str | None = None) -> bool:
         self._want_listen = True
         self._want_lang = lang
+        if vad is not None:
+            self._want_vad = bool(vad)
+        if mic is not None:
+            self._want_mic = mic or ""
         if self._client is not None:
-            self.send({"cmd": "start", "lang": lang})
+            self.send(self._start_payload())
             return True
         # page not connected yet — wait in a background thread so the UI never blocks
         threading.Thread(target=self._deferred_start, daemon=True, name="speech-deferred").start()
@@ -328,7 +349,7 @@ class SpeechHost:
 
     def _deferred_start(self) -> None:
         if self.ensure_client(timeout=8.0) and self._want_listen:
-            self.send({"cmd": "start", "lang": self._want_lang})
+            self.send(self._start_payload())
 
     def stop_listening(self) -> None:
         self._want_listen = False
@@ -337,6 +358,20 @@ class SpeechHost:
     def set_language(self, lang: str) -> None:
         self._want_lang = lang
         self.send({"cmd": "setLang", "lang": lang})
+
+    def set_vad(self, enabled: bool) -> None:
+        self._want_vad = bool(enabled)
+        self.send({"cmd": "setVad", "vad": bool(enabled)})
+
+    def set_mic(self, device: str) -> None:
+        self._want_mic = device or ""
+        self.send({"cmd": "setMic", "mic": self._want_mic})
+
+    def request_mics(self) -> None:
+        if self._client is not None:
+            self.send({"cmd": "listMics"})
+        else:
+            self._want_mics = True
 
     def shutdown(self) -> None:
         self._stopping = True

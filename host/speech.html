@@ -9,9 +9,23 @@
   recognition engine claude.ai's mic uses. No API key, no login.
 
   Protocol (ws://127.0.0.1:8766):
-    in : {"cmd":"start","lang":"en-IN"} | {"cmd":"stop"} | {"cmd":"setLang","lang":...}
-    out: {"type":"ready"} {"type":"event","name":...} {"type":"error","error":...}
-         {"type":"result","final":"...","interim":"..."} {"type":"state","listening":bool}
+    in : {"cmd":"start","lang":"auto","vad":false,"mic":""}
+         {"cmd":"stop"} {"cmd":"setLang","lang":...}
+         {"cmd":"setVad","vad":bool} {"cmd":"setMic","mic":deviceId}
+         {"cmd":"listMics"}
+    out: {"type":"ready","hasSR":bool} {"type":"event","name":...}
+         {"type":"error","error":...} {"type":"state","listening":bool}
+         {"type":"result","final":"...","interim":"..."}
+         {"type":"mics","devices":[{"id","label"}]}
+
+  lang is a BCP-47 speech code (en-IN, hi-IN, ...) or "auto":
+    auto runs TWO recognizers on the same captured audio (hi-IN + en-IN)
+    and picks, phrase by phrase, whichever transcript actually reads like
+    its language — English speech -> English, Hindi speech -> Devanagari.
+
+  Audio path: getUserMedia -> AudioContext graph -> analyser (VAD) + gain
+  gate -> MediaStreamDestination -> recognition.start(track).  The gate
+  lets the recognizer hear silence while VAD says nobody is speaking.
 -->
 <style>html,body{margin:0;background:#101014;color:#7a7a85;font:12px system-ui}</style>
 </head>
@@ -22,11 +36,37 @@
   const WS_URL = "ws://127.0.0.1:8766";
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 
+  // ------------------------------------------------------------- word sets
+  // Small frequency lexicons used ONLY to tell which recognizer got the
+  // phrase right in "auto" mode.  hi-IN hearing English writes Devanagari
+  // transliteration with almost no Hindi function words; en-IN hearing Hindi
+  // writes Roman transliteration with almost no English words.
+  const EN_WORDS = new Set(("a about above accept access according account across act action actually add address after again against ago agree ah ahead ai air all allow almost alone along already also although always am among amount an and another answer any anyone anything anyway anywhere app apple apply are area around arrive art as ask at attach audio available avoid away awesome baby back bad bag ball bank base basic be beautiful because become bed been before begin behind being believe below best better between big bill bit black block blog blue board body book both box boy break bring brother browser build business busy but buy by call came camera can cancel cannot car card care carry case cash cat catch cause center certain chair chance change chat check child children choice choose chrome city class clean clear click close cloud code coffee cold come coming comment common company compare complete computer condition confirm connect consider contact continue control conversation copy correct cost could country course create credit current cut dad daily damage dark data date daughter day days dead deal dear death decide deep delete deliver depth describe design detail details develop device did die difference different difficult dinner direct discount do doctor document does dog doing dollar done door double doubt down download draw dream drink drive drop dry due during each early easy eat economy edit education effect eight either else email end enemy energy engine english enjoy enough enter entire environment error especially even evening event ever every everyone everything exactly example except exchange excuse expect experience explain export extra eye face fact fail family far fast father favorite feature fee feel feeling few field file fill film final finally find fine finger finish fire first fish fit five fix floor flow focus follow food foot for force forget form forward four free fresh friend from front full fun function fund future game gave general get gift girl give glad go goal god going gold good google got government great green group grow guess guy had hair half hand hang happen happy hard has hate have he head health hear heard heart hello help her here hey hi high him his history hit hold home hope horse hospital hot hour house how however huge human hundred hurt i idea if image imagine immediately import important improve in include including increase indeed india indian info information inside instead install interest internet into introduce invoice is issue it item its itself job join joke just keep key keyboard kid kill kind king kitchen know knowledge known land language large last late later laugh launch law lay lead learn least leave left leg less let letter level lie life light like likely line link list listen little live load local lock log login long look lose lot love low luck lunch machine made mail main make man manage manager many map market mark match matter may maybe me mean meaning media medical meet meeting member memory mention menu message method middle might mile mind mine minute minutes miss mission mistake mobile mode model mom moment money month more morning most mother move movie much music must my name near need network never new news next nice night nine no nobody note nothing notice now number of off offer office official oh okay old on once one online only open operation option or order other our out output over own package page paid pain paper parent park part party pass password past pay payment people per percent perfect perhaps period person phone photo pick picture piece place plan play please plus point police policy popular position possible post power practice prepare present president press pretty price print private probably problem process product program project promise provide public pull purpose push put question quickly quite quote radio rain raise rate rather reach read ready real reason receive recent record red reduce refresh remember remove reply report request require reset response rest result return review rich right ring rise risk road rock role room round route run safe said sale same save saw say school science screen search season seat second secret section security see seek seem sell send sense sent serious serve server service session set setting settings seven several share she ship shop short should show side sign simple since sing single site six size skill skin sky sleep slow small smart smile so social soft software some someone something sometimes son song soon sorry sort sound source south space speak special speed spell spend sport spring staff stage stand standard star start state statement station status stay step still stock stop store story straight strange street strong student study stuff style subject success such suddenly suggest summer sun support sure surface system table take talk task teach teacher team tech technology tell ten term test text than thank thanks that the their them then there these they thing things think third this those though thought thousand three through throw time times tip title to today together tomorrow tonight too tool top total touch toward town track trade traffic train travel tree trial true trust truth try turn tv two type under understand unit university until up update upload upon us use used user usual usually value various version very video view village voice wait walk wall want war warm watch water way we wear weather web website week weekend welcome well went were west what whatsapp when where whether which while white who whole why wide wife will win window winter wire wish with within without woman wonder word work working world worry would write wrong yeah year yes yesterday yet you young your youtube zero delhi mumbai bangalore bengaluru chennai kolkata hyderabad pune rupees rupee sir madam").split(/\s+/));
+  const HI_WORDS = new Set(("मैं मुझे मुझको हम हमें हमको तू तुम तुम्हें तुमको आप आपको यह ये वह वो इस उस इन उन इसे उसे इन्हें उन्हें और या कि तो भी ही ना नहीं जी हाँ हां अरे अच्छा ठीक बस फिर अब अभी आज कल परसों सुबह शाम रात दोपहर दिन महीने साल पहले बाद जल्दी देर समय वक्त बारी घंटा मिनट पल क्या कौन कौनसा कैसा कैसी कैसे कहाँ कहां कब क्यों जब तब जहाँ वहाँ यहाँ इधर उधर कितना कितनी कितने बहुत ज्यादा ज़्यादा थोड़ा थोड़ी थोड़े कम सब सारा सारी सारे सभी कुछ कोई एक दो तीन चार पाँच पांच छह सात आठ नौ दस सौ हज़ार हजार लाख करोड़ कर करना करनी करने करो करता करती करते करूँ करूं करूँगा करूंगा करूँगी करूंगी करेगा करेगी करेंगे करें रहा रही रहे रहना रहने रहूँ रहूं रहूँगा रहूंगा रहो है हैं था थी थे हूँ हूं हों हो होना होनी होने होगा होगी होंगे होता होती होते गया गई गए जाना जानी जाने जाता जाती जाते आना आनी आने आता आती आते देना देनी देने देता देती देते दिया दी दिए लेना लेनी लेने लेता लेती लेते लिया ली लिए लगना लगता लगती लगते लगा लगी लगे बनाना बनानी बनाने बनता बनती बनते बना बनी बने बताना बतानी बताने बताता बताती बताते बताया बताई बताओ बता बताइए बोलना बोलनी बोलने बोलता बोलती बोलते बोला बोली बोलो सुनना सुननी सुनने सुनता सुनती सुनते सुना सुनी सुनो सुनाओ देखना देखनी देखने देखता देखती देखते देखा देखी देखो समझना समझाना समझा समझी समझे चाहना चाहता चाहती चाहते चाहिए चाहूँ चाहूं पसंद जरूरत ज़रूरत चीज़ चीज काम काज घर बाहर अंदर ऊपर नीचे आगे पीछे साथ बिना सिर्फ लिए लिये वाला वाली वाले वालों जैसा जैसी जैसे ऐसा ऐसी ऐसे इसलिए क्योंकि लेकिन पर मगर अगर न गलत सही सच झूठ पता खबर बात बातें भाषा हिंदी इंग्लिश अंग्रेजी मतलब आता आती आते दिया दीजिए कीजिए जाओ आओ चलो चल चलते रहिए रखो रखना रखूँ रखूं रखा रखी रखे दिल्ली मुंबई भारत पानी खाना खाने पीने स्कूल ऑफिस दुकान बाजार पैसा पैसे लोग आदमी जगह नाम नंबर फोन कंप्यूटर मोबाइल लैपटॉप मीटिंग बुक मैसेज भेजना भेजो भेज देना प्लीज चेक व्हाट्सएप नमस्ते नमस्कार में के का की को से पर जो तक मेरे तेरे उसके इसके बारे वजह तरीका तरह जरूरी ज़रूरी आसान मुश्किल खुश याद भूल नींद भूख प्यास डॉक्टर दवा सेहत पढ़ाई पढ़ना लिखना लिखो पढ़ो किताब कागज़ कागज मेल ईमेल इंटरनेट फाइल फ़ाइल फोल्डर सेव ओपन क्लोज डिलीट डाउनलोड अपलोड कॉल वीडियो फोटो तस्वीर गाना गाने फिल्म समाचार खबरें मौसम भेजता भेजती भेजते भेजा भेजी भेजे लिखता लिखती लिखते लिखा लिखी लिखे पढ़ता पढ़ती पढ़ते पढ़ा पढ़ी पढ़े खोलो खोलना खोल बंद चालू शुरू खत्म धीरे तेज सवाल जवाब मदद जानकारी बच्चा बच्चे लड़का लड़की भाई बहन दोस्त पापा मम्मी घंटे मिनटों दिनों हफ्ते महीने सप्ताह").split(/\s+/));
+
+  // ------------------------------------------------------------------ state
   let ws = null;
-  let rec = null;
   let shouldListen = false;
-  let lang = "en-IN";
-  let restartTimer = null;
+  let lang = "auto";
+  let vadEnabled = false;
+  let micDevice = "";
+  let gen = 0;
+
+  let stream = null;
+  let audioCtx = null;
+  let analyser = null;
+  let gainNode = null;
+  let recTrack = null;
+  let vadTimer = null;
+  let vadSpeaking = false;
+  let vadLastVoice = 0;
+  let vadNoise = 0.004;
+  let vadBuf = null;
+
+  let recs = [];
+  let hiRec = null;
+  let enRec = null;
+  let auto = null;
 
   const hud = document.getElementById("hud");
 
@@ -34,94 +74,568 @@
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o));
   }
 
+  // ------------------------------------------------------------------ ws
   function connect() {
     ws = new WebSocket(WS_URL);
     ws.onopen = () => {
       send({ type: "ready", hasSR: !!SR });
       hud.textContent = "connected";
-      // only report a positive state; the app owns the desired state and
-      // will send "start" on ready if it wants us listening
-      if (shouldListen) { start(); }
+      if (shouldListen) startSession();
     };
     ws.onmessage = (ev) => {
       let m;
       try { m = JSON.parse(ev.data); } catch { return; }
-      if (m.cmd === "start") { if (m.lang) lang = m.lang; start(); }
-      else if (m.cmd === "stop") stop();
-      else if (m.cmd === "setLang") { lang = m.lang; if (rec) rec.lang = lang; }
+      if (m.cmd === "start") {
+        if (m.lang) lang = m.lang;
+        if (typeof m.vad === "boolean") vadEnabled = m.vad;
+        if (typeof m.mic === "string") micDevice = m.mic;
+        startSession();
+      } else if (m.cmd === "stop") {
+        stopSession();
+      } else if (m.cmd === "setLang") {
+        if (!m.lang || m.lang === lang) return;
+        lang = m.lang;
+        if (shouldListen) rebuildRecognizers();
+      } else if (m.cmd === "setVad") {
+        const next = !!m.vad;
+        if (next === vadEnabled) return;
+        vadEnabled = next;
+        applyVad();
+      } else if (m.cmd === "setMic") {
+        const next = m.mic || "";
+        if (next === micDevice) return;
+        micDevice = next;
+        if (shouldListen) restartWithMic();
+      } else if (m.cmd === "listMics") {
+        listMics();
+      }
     };
     ws.onclose = () => setTimeout(connect, 400);
     ws.onerror = () => {};
   }
 
-  function build() {
-    if (!SR) return null;
-    const r = new SR();
-    r.continuous = true;        // keep going through pauses
-    r.interimResults = true;    // word-by-word text
-    r.maxAlternatives = 1;
-    r.lang = lang;
-
-    r.onstart = () => { hud.textContent = "listening"; send({ type: "event", name: "start" }); };
-    r.onspeechstart = () => send({ type: "event", name: "speech" });
-    r.onspeechend = () => send({ type: "event", name: "silence" });
-
-    r.onerror = (e) => {
-      send({ type: "error", error: e.error || String(e) });
-      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
-        shouldListen = false;
-        send({ type: "state", listening: false });
-      }
-    };
-
-    r.onend = () => {
-      send({ type: "event", name: "end" });
-      // Chrome ends the session after silence/network blips even with
-      // continuous=true. If we are meant to be listening, just restart.
-      if (shouldListen) {
-        clearTimeout(restartTimer);
-        restartTimer = setTimeout(() => {
-          if (!shouldListen) return;
-          try { r.lang = lang; r.start(); }
-          catch (err) { send({ type: "error", error: String(err) }); }
-        }, 120);
-      }
-    };
-
-    r.onresult = (e) => {
-      let interim = "";
-      let finals = "";
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const res = e.results[i];
-        if (res.isFinal) finals += res[0].transcript;
-        else interim += res[0].transcript;
-      }
-      if (finals || interim) send({ type: "result", final: finals, interim });
-    };
-
-    return r;
+  // --------------------------------------------------------- language score
+  function normLatin(text) {
+    const out = [];
+    const re = /[a-z0-9']+/gi;
+    let m;
+    while ((m = re.exec(text))) {
+      const w = m[0].toLowerCase().replace(/'/g, "");
+      if (/^[0-9]+$/.test(w)) continue;
+      out.push(w);
+    }
+    return out;
   }
 
-  function start() {
-    if (!SR) { send({ type: "error", error: "SpeechRecognition unavailable" }); return; }
-    shouldListen = true;
-    if (!rec) rec = build();
-    rec.lang = lang;
+  function normDevanagari(text) {
+    const out = [];
+    const re = /[\u0900-\u097F]+/g;
+    let m;
+    while ((m = re.exec(text))) out.push(m[0]);
+    return out;
+  }
+
+  function enRatio(text) {
+    const toks = normLatin(text);
+    if (!toks.length) return 0;
+    let hit = 0;
+    for (const t of toks) if (EN_WORDS.has(t)) hit++;
+    return hit / toks.length;
+  }
+
+  function hiRatio(text) {
+    const toks = normDevanagari(text);
+    if (!toks.length) return 0;
+    let hit = 0;
+    for (const t of toks) if (HI_WORDS.has(t)) hit++;
+    return hit / toks.length;
+  }
+
+  // Returns "en" | "hi" | null.
+  function chooseLang(enText, hiText) {
+    const en = (enText || "").trim();
+    const hi = (hiText || "").trim();
+    if (!en && !hi) return null;
+    if (!en) return "hi";
+    if (!hi) return "en";
+    const es = enRatio(en);
+    const hs = hiRatio(hi);
+    return hs > es + 0.05 ? "hi" : "en";
+  }
+
+  // ------------------------------------------------------------ capture i/o
+  const BASE_AUDIO = {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+    channelCount: 1,
+  };
+
+  async function createCapture() {
+    const audio = Object.assign({}, BASE_AUDIO);
+    if (micDevice) audio.deviceId = { exact: micDevice };
+    let s;
     try {
-      rec.start();
-      send({ type: "state", listening: true });
+      s = await navigator.mediaDevices.getUserMedia({ audio });
     } catch (e) {
-      // InvalidStateError = already running, which is fine
-      if (!String(e).includes("already started")) send({ type: "error", error: String(e) });
+      if (micDevice) {
+        send({ type: "error", error: "mic device unavailable — using default" });
+        micDevice = "";
+        s = await navigator.mediaDevices.getUserMedia({ audio: Object.assign({}, BASE_AUDIO) });
+      } else {
+        throw e;
+      }
+    }
+    let ctx = null;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      ctx = new AC();
+      if (ctx.state === "suspended") { try { await ctx.resume(); } catch (e) {} }
+      const src = ctx.createMediaStreamSource(s);
+      const an = ctx.createAnalyser();
+      an.fftSize = 2048;
+      an.smoothingTimeConstant = 0.35;
+      const gn = ctx.createGain();
+      const dest = ctx.createMediaStreamDestination();
+      src.connect(an);
+      src.connect(gn);
+      gn.connect(dest);
+      return {
+        stream: s,
+        audioCtx: ctx,
+        analyser: an,
+        gainNode: gn,
+        recTrack: dest.stream.getAudioTracks()[0],
+      };
+    } catch (e) {
+      try { s.getTracks().forEach(t => t.stop()); } catch (_) {}
+      try { if (ctx) ctx.close(); } catch (_) {}
+      throw e;
     }
   }
 
-  function stop() {
+  function disposeCapture(cap) {
+    if (!cap) return;
+    try { if (cap.recTrack) cap.recTrack.stop(); } catch (e) {}
+    try { if (cap.stream) cap.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    try { if (cap.audioCtx) cap.audioCtx.close(); } catch (e) {}
+  }
+
+  function closeMic() {
+    stopVadLoop();
+    const cap = { stream, audioCtx, recTrack };
+    disposeCapture(cap);
+    stream = null;
+    audioCtx = null;
+    analyser = null;
+    gainNode = null;
+    recTrack = null;
+    vadBuf = null;
+  }
+
+  // ------------------------------------------------------------------- VAD
+  function setGate(open) {
+    if (!gainNode) return;
+    try { gainNode.gain.value = open ? 1 : 0; } catch (e) {}
+  }
+
+  function startVadLoop(openAtStart) {
+    stopVadLoop();
+    if (!analyser) return;
+    vadNoise = 0.004;
+    vadBuf = new Float32Array(analyser.fftSize);
+    if (openAtStart) {
+      // a small runway so the first words are not swallowed while the
+      // recognizer warms up; it closes after the silence timeout below
+      vadSpeaking = true;
+      vadLastVoice = performance.now();
+      setGate(true);
+      send({ type: "event", name: "vad_speech" });
+    } else {
+      vadSpeaking = false;
+      setGate(false);
+      send({ type: "event", name: "vad_silence" });
+    }
+    vadTimer = setInterval(vadTick, 50);
+  }
+
+  function stopVadLoop() {
+    if (vadTimer) {
+      clearInterval(vadTimer);
+      vadTimer = null;
+    }
+  }
+
+  function vadTick() {
+    if (!analyser || !vadBuf) return;
+    analyser.getFloatTimeDomainData(vadBuf);
+    let sum = 0;
+    for (let i = 0; i < vadBuf.length; i++) sum += vadBuf[i] * vadBuf[i];
+    const rms = Math.sqrt(sum / vadBuf.length);
+    const now = performance.now();
+    if (!vadSpeaking) {
+      // learn the room noise floor only while idle; speech never skews it
+      vadNoise = vadNoise * 0.96 + Math.min(rms, 0.05) * 0.04;
+    }
+    const threshold = Math.max(0.01, vadNoise * 3.2);
+    if (rms > threshold) {
+      vadLastVoice = now;
+      if (!vadSpeaking) {
+        vadSpeaking = true;
+        setGate(true);
+        send({ type: "event", name: "vad_speech" });
+      }
+    } else if (vadSpeaking && now - vadLastVoice > 1100) {
+      vadSpeaking = false;
+      setGate(false);
+      send({ type: "event", name: "vad_silence" });
+    }
+  }
+
+  function applyVad() {
+    if (!shouldListen) return;
+    if (vadEnabled) {
+      if (!vadTimer) startVadLoop(true);
+    } else {
+      stopVadLoop();
+      vadSpeaking = false;
+      setGate(true);
+    }
+  }
+
+  // ------------------------------------------------------------ recognizers
+  class Rec {
+    constructor(code, primary) {
+      this.code = code;
+      this.primary = !!primary;
+      this.segments = [];      // finals across restarts: {text, t}
+      this.interim = "";
+      this.sessionFinals = 0;  // final results seen in the current SR session
+      this.emitted = 0;        // finals already sent (single-language mode)
+      this.gen = 0;
+      this.retry = null;
+      this.r = this.build();
+    }
+
+    build() {
+      const rec = this;
+      const r = new SR();
+      r.continuous = true;        // keep going through pauses
+      r.interimResults = true;    // word-by-word text
+      r.maxAlternatives = 1;
+      r.lang = this.code;
+
+      r.onstart = () => {
+        if (rec.gen !== gen) return;
+        rec.sessionFinals = 0;
+        rec.emitted = 0;
+        if (rec.primary) send({ type: "event", name: "start" });
+      };
+      r.onspeechstart = () => {
+        if (rec.gen === gen && rec.primary) send({ type: "event", name: "speech" });
+      };
+      r.onspeechend = () => {
+        if (rec.gen === gen && rec.primary) send({ type: "event", name: "silence" });
+      };
+      r.onerror = (e) => {
+        if (rec.gen !== gen) return;
+        const err = (e && e.error) || String(e);
+        send({ type: "error", error: err, lang: rec.code });
+        if (err === "not-allowed" || err === "service-not-allowed") {
+          shouldListen = false;
+          gen++;
+          stopAllRecs();
+          closeMic();
+          send({ type: "state", listening: false });
+        }
+      };
+      r.onend = () => {
+        if (rec.gen !== gen) return;
+        if (rec.primary) send({ type: "event", name: "end" });
+        // Chrome ends the session after silence/network blips even with
+        // continuous=true. If we are meant to be listening, just restart.
+        if (shouldListen && rec.gen === gen) {
+          clearTimeout(rec.retry);
+          rec.retry = setTimeout(() => {
+            if (!shouldListen || rec.gen !== gen) return;
+            try {
+              r.lang = rec.code;
+              startOne(rec);
+            } catch (err) {
+              send({ type: "error", error: String(err) });
+            }
+          }, 120);
+        }
+      };
+      r.onresult = (e) => {
+        if (rec.gen !== gen) return;
+        const finals = [];
+        let interim = "";
+        for (let i = 0; i < e.results.length; i++) {
+          const res = e.results[i];
+          if (res.isFinal) finals.push(res[0].transcript);
+          else interim += res[0].transcript;
+        }
+        for (let i = rec.sessionFinals; i < finals.length; i++) {
+          rec.segments.push({ text: finals[i], t: performance.now() });
+        }
+        rec.sessionFinals = finals.length;
+        rec.interim = interim;
+        if (lang === "auto" && auto) {
+          onAutoResult();
+        } else if (rec === recs[0]) {
+          const fresh = finals.slice(rec.emitted).join(" ");
+          rec.emitted = finals.length;
+          if (fresh) send({ type: "result", final: fresh, interim: "" });
+          else send({ type: "result", final: "", interim: interim.trim() });
+        }
+      };
+      return r;
+    }
+  }
+
+  function startOne(rec) {
+    try {
+      if (recTrack) rec.r.start(recTrack);
+      else rec.r.start();
+    } catch (e) {
+      if (!String(e).includes("already started")) {
+        send({ type: "error", error: String(e) });
+      }
+    }
+  }
+
+  function buildRecognizers() {
+    hiRec = null;
+    enRec = null;
+    auto = null;
+    if (lang === "auto") {
+      enRec = new Rec("en-IN", true);
+      hiRec = new Rec("hi-IN", false);
+      recs = [enRec, hiRec];
+      auto = { committed: 0, timer: null, interimTimer: null, lastInterim: "" };
+    } else {
+      recs = [new Rec(lang, true)];
+    }
+    for (const rec of recs) rec.gen = gen;
+  }
+
+  function startAll() {
+    for (const rec of recs) startOne(rec);
+  }
+
+  function stopAllRecs() {
+    for (const rec of recs) {
+      rec.gen = 0;
+      clearTimeout(rec.retry);
+      try {
+        rec.r.onstart = null;
+        rec.r.onresult = null;
+        rec.r.onerror = null;
+        rec.r.onend = null;
+        rec.r.onspeechstart = null;
+        rec.r.onspeechend = null;
+      } catch (e) {}
+      try { rec.r.abort(); } catch (e) {
+        try { rec.r.stop(); } catch (e2) {}
+      }
+    }
+    if (auto && auto.timer) clearTimeout(auto.timer);
+    if (auto && auto.interimTimer) clearTimeout(auto.interimTimer);
+    recs = [];
+    hiRec = null;
+    enRec = null;
+    auto = null;
+  }
+
+  // ------------------------------------------------------------- auto mode
+  function onAutoResult() {
+    if (!auto) return;
+    clearTimeout(auto.interimTimer);
+    auto.interimTimer = setTimeout(emitAutoInterim, 110);
+    if (!auto.timer) {
+      auto.timer = setTimeout(() => {
+        if (auto) auto.timer = null;
+        pumpAuto();
+      }, 40);
+    }
+  }
+
+  function pumpAuto() {
+    if (lang !== "auto" || !auto || !hiRec || !enRec) return;
+    const now = performance.now();
+    for (;;) {
+      const k = auto.committed;
+      const hi = hiRec.segments[k];
+      const en = enRec.segments[k];
+      if (hi && en) {
+        commitAuto(k, chooseLang(en.text, hi.text));
+        continue;
+      }
+      const only = hi || en;
+      if (!only) break;
+      // give the twin recognizer a moment to deliver its final for the same
+      // phrase before falling back to the one we have
+      if (now - only.t >= 450) {
+        commitAuto(k, hi ? "hi" : "en");
+        continue;
+      }
+      if (!auto.timer) {
+        auto.timer = setTimeout(() => {
+          if (auto) auto.timer = null;
+          pumpAuto();
+        }, 80);
+      }
+      break;
+    }
+  }
+
+  function commitAuto(k, side) {
+    if (!auto || auto.committed !== k) return;
+    const en = enRec ? enRec.segments[k] : null;
+    const hi = hiRec ? hiRec.segments[k] : null;
+    let text = "";
+    let outLang = "en-IN";
+    if (side === "hi" && hi && hi.text.trim()) {
+      text = hi.text;
+      outLang = "hi-IN";
+    } else if (en && en.text.trim()) {
+      text = en.text;
+      outLang = "en-IN";
+    } else if (hi && hi.text.trim()) {
+      text = hi.text;
+      outLang = "hi-IN";
+    }
+    auto.committed = k + 1;
+    if (!text.trim()) return;
+    clearTimeout(auto.interimTimer);
+    auto.lastInterim = "";
+    send({ type: "result", final: text, interim: "", lang: outLang });
+  }
+
+  function emitAutoInterim() {
+    if (!auto || lang !== "auto" || !hiRec || !enRec) return;
+    const k = auto.committed;
+    // a final for the next phrase is waiting for its twin — don't flash a
+    // half-language preview in between
+    if (hiRec.segments[k] || enRec.segments[k]) return;
+    const en = (enRec.interim || "").trim();
+    const hi = (hiRec.interim || "").trim();
+    const side = chooseLang(en, hi);
+    const text = side === "hi" ? hi : en;
+    if (text === auto.lastInterim) return;
+    auto.lastInterim = text;
+    send({ type: "result", final: "", interim: text });
+  }
+
+  // -------------------------------------------------------------- lifecycle
+  async function startSession() {
+    if (!SR) {
+      send({ type: "error", error: "SpeechRecognition unavailable" });
+      return;
+    }
+    const token = ++gen;
+    shouldListen = true;
+    stopAllRecs();
+    closeMic();
+    let cap;
+    try {
+      cap = await createCapture();
+    } catch (e) {
+      if (token === gen) {
+        shouldListen = false;
+        send({ type: "error", error: "mic: " + (e && e.message ? e.message : String(e)) });
+        send({ type: "state", listening: false });
+      }
+      return;
+    }
+    if (token !== gen || !shouldListen) {
+      disposeCapture(cap);
+      return;
+    }
+    stream = cap.stream;
+    audioCtx = cap.audioCtx;
+    analyser = cap.analyser;
+    gainNode = cap.gainNode;
+    recTrack = cap.recTrack;
+    setGate(!vadEnabled);
+    buildRecognizers();
+    startAll();
+    if (vadEnabled) startVadLoop(true);
+    hud.textContent = "listening";
+    send({ type: "state", listening: true });
+  }
+
+  function stopSession() {
     shouldListen = false;
-    clearTimeout(restartTimer);
-    if (rec) { try { rec.stop(); } catch (e) {} }
-    send({ type: "state", listening: false });
+    gen++;
+    stopAllRecs();
+    closeMic();
     hud.textContent = "stopped";
+    send({ type: "state", listening: false });
+  }
+
+  function rebuildRecognizers() {
+    if (!shouldListen) return;
+    gen++;
+    stopAllRecs();
+    buildRecognizers();
+    startAll();
+  }
+
+  async function restartWithMic() {
+    if (!shouldListen) return;
+    const token = ++gen;
+    stopAllRecs();
+    closeMic();
+    let cap;
+    try {
+      cap = await createCapture();
+    } catch (e) {
+      if (token === gen) {
+        shouldListen = false;
+        send({ type: "error", error: "mic: " + (e && e.message ? e.message : String(e)) });
+        send({ type: "state", listening: false });
+      }
+      return;
+    }
+    if (token !== gen || !shouldListen) {
+      disposeCapture(cap);
+      return;
+    }
+    stream = cap.stream;
+    audioCtx = cap.audioCtx;
+    analyser = cap.analyser;
+    gainNode = cap.gainNode;
+    recTrack = cap.recTrack;
+    setGate(!vadEnabled);
+    buildRecognizers();
+    startAll();
+    if (vadEnabled) startVadLoop(true);
+  }
+
+  // ------------------------------------------------------------ mic listing
+  async function listMics() {
+    let tmp = null;
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+        send({ type: "mics", devices: [] });
+        return;
+      }
+      // device labels stay blank until the origin has had a live capture
+      try { tmp = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) {}
+      const all = await navigator.mediaDevices.enumerateDevices();
+      const devices = [];
+      for (const d of all) {
+        if (d.kind !== "audioinput") continue;
+        devices.push({ id: d.deviceId || "", label: d.label || "" });
+      }
+      send({ type: "mics", devices });
+    } catch (e) {
+      send({ type: "mics", devices: [], error: String(e) });
+    } finally {
+      if (tmp) { try { tmp.getTracks().forEach(t => t.stop()); } catch (e) {} }
+    }
   }
 
   connect();

@@ -18,10 +18,19 @@ from .paths import config_path
 #   - hi-IN recognizes Hindi and writes Devanagari — so "हिन्दी (Hindi)"
 #     drives hi-IN.
 # Config stores the *key*; speech_code() maps it to what Chrome wants.
-DEFAULT_LANGUAGE = "hinglish"
+#
+# "auto" runs TWO recognizers at once (hi-IN + en-IN) inside the speech page
+# and picks, phrase by phrase, whichever language the words actually are:
+# English speech -> English text, Hindi speech -> Devanagari.  The single
+# recognizer modes stay available in the picker.
+DEFAULT_LANGUAGE = "auto"
+
+# bump when a saved config needs a one-time migration on load
+CONFIG_VERSION = 2
 
 _LANGUAGE_ROWS: list[tuple[str, str, str]] = [
     # quick picks
+    ("auto", "auto", "Auto detect (Hindi / English)"),
     ("hinglish", "en-IN", "Hinglish (Roman English)"),
     ("hi-IN", "hi-IN", "हिन्दी (Hindi)"),
     ("en-US", "en-US", "English (United States)"),
@@ -150,14 +159,18 @@ def language_label(key: str) -> str:
 
 @dataclass
 class Config:
-    # speech — key from LANGUAGES; default is Hinglish in Roman script
+    # speech — key from LANGUAGES; default is Auto (Hindi/English detect)
     language: str = DEFAULT_LANGUAGE
+    # mic capture
+    vad_mode: bool = False             # mic passes audio only while you speak
+    mic_device: str = ""               # "" = system default input device
     # typing
     type_live: bool = True             # words appear while you speak
     chunk_chars: int = 24
     chunk_delay_ms: int = 6
     # hotkey — empty by default. The operator picks his own.
     hotkey: str = ""                   # pynput syntax, e.g. "<ctrl>+<alt>+d"
+    hotkey_hold: bool = False          # True = push-to-talk (hold to keep mic on)
     # window
     pill_enabled: bool = True
     pill_x: int = -1                   # -1 = remember / default (right edge, mid screen)
@@ -167,6 +180,7 @@ class Config:
     # browser used as the speech runtime
     browser: str = ""                  # empty = auto-detect chrome / edge
     stats_chars: int = 0
+    config_version: int = CONFIG_VERSION
 
     def save(self) -> None:
         # atomic: a crash mid-write must never leave a truncated config that
@@ -192,8 +206,19 @@ class Config:
         for k, v in raw.items():
             if k in known:
                 setattr(c, k, v)
+        old_version = 0
+        try:
+            old_version = int(raw.get("config_version", 0) or 0)
+        except Exception:
+            old_version = 0
         lang = _LEGACY_KEYS.get(c.language, c.language)
+        # v1.1 shipped "hinglish" as its default. v1.2 makes Auto the default,
+        # so old configs that never chose anything else move to Auto; an
+        # explicit pick made on v1.2+ is kept (config_version >= 2).
+        if old_version < 2 and lang == "hinglish":
+            lang = "auto"
         if lang not in LANGUAGES:
             lang = DEFAULT_LANGUAGE
         c.language = lang
+        c.config_version = CONFIG_VERSION
         return c
