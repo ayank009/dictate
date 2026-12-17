@@ -26,7 +26,7 @@ from .inject import Typer
 from .main_window import MainWindow
 from .paths import resource, startup_lnk
 from .speech import ControlServer, SpeechHost, find_browser
-from .webdict import ChatGPTWeb
+from .webdict import SITES, SiteWeb
 from .widgets import Pill, paint_mic
 
 log = logging.getLogger("dictate")
@@ -208,11 +208,11 @@ class Controller(QObject):
     sig_result = Signal(str, str)
     sig_error = Signal(str)
     sig_event = Signal(str)
-    sig_gpt_text = Signal(str)            # appended chunk from chatgpt.com dictation
-    sig_gpt_error = Signal(str)           # short operator-readable reason
-    sig_gpt_done = Signal()               # web dictation session finished
-    sig_gpt_listening = Signal(bool)
-    sig_gpt_status = Signal(str)          # ready | need_login | no_browser | offline | checking
+    sig_web_text = Signal(str, str)       # (engine, appended chunk) from a website dictation engine
+    sig_web_error = Signal(str, str)      # (engine, short operator-readable reason)
+    sig_web_done = Signal(str)            # (engine) website dictation session finished
+    sig_web_listening = Signal(str, bool)
+    sig_site_status = Signal(str, str)    # (engine, ready | need_login | no_browser | offline | checking)
 
     sig_toggle = Signal()
     sig_start = Signal()
@@ -239,25 +239,31 @@ class Controller(QObject):
         self._hold_started = False
         self._tray_notified = False
         self._stopping = False
-        self._gpt_first = True
-        self._gpt_probe_busy = False
-        self._gpt_stop_id = 0
+        self._web_first = True
+        self._site_probe_busy: set[str] = set()
+        self._web_stop_id = 0
+        self._close_on_done: set[str] = set()
 
         self.typer = Typer(cfg.chunk_chars, cfg.chunk_delay_ms)
         self.hotkeys = HotkeyManager()
         browser_path = find_browser(cfg.browser) or None
-        # env overrides exist so the test bench can point the real app at a
-        # local mock ChatGPT page + throwaway profile without touching the login
-        self.web = ChatGPTWeb(
-            browser=browser_path,
-            url=os.environ.get("DICTATE_CHATGPT_URL") or None,
-            port=int(os.environ.get("DICTATE_CHATGPT_PORT") or 0) or None,
-            profile_dir=os.environ.get("DICTATE_CHATGPT_PROFILE") or None,
-            on_text=self.sig_gpt_text.emit,
-            on_error=self.sig_gpt_error.emit,
-            on_done=self.sig_gpt_done.emit,
-            on_listening=self.sig_gpt_listening.emit,
-        )
+        # one hidden-Chrome driver per website engine; env overrides exist so
+        # the test bench can point an engine at a local mock page + throwaway
+        # profile without touching the operator's logins
+        self.webs: dict[str, SiteWeb] = {}
+        for key, scfg in SITES.items():
+            env = scfg["env"]
+            self.webs[key] = SiteWeb(
+                site=key,
+                browser=browser_path,
+                url=os.environ.get(f"{env}_URL") or None,
+                port=int(os.environ.get(f"{env}_PORT") or 0) or None,
+                profile_dir=os.environ.get(f"{env}_PROFILE") or None,
+                on_text=lambda chunk, k=key: self.sig_web_text.emit(k, chunk),
+                on_error=lambda msg, k=key: self.sig_web_error.emit(k, msg),
+                on_done=lambda k=key: self.sig_web_done.emit(k),
+                on_listening=lambda on, k=key: self.sig_web_listening.emit(k, on),
+            )
 
         self.speech = SpeechHost(
             browser=browser_path,
@@ -284,11 +290,11 @@ class Controller(QObject):
         self.sig_result.connect(self._on_result)
         self.sig_error.connect(self._on_error)
         self.sig_event.connect(self._on_event)
-        self.sig_gpt_text.connect(self._on_gpt_text)
-        self.sig_gpt_error.connect(self._on_gpt_error)
-        self.sig_gpt_done.connect(self._on_gpt_done)
-        self.sig_gpt_listening.connect(self._on_gpt_listening)
-        self.sig_gpt_status.connect(self.win.set_chatgpt_status)
+        self.sig_web_text.connect(self._on_web_text)
+        self.sig_web_error.connect(self._on_web_error)
+        self.sig_web_done.connect(self._on_web_done)
+        self.sig_web_listening.connect(self._on_web_listening)
+        self.sig_site_status.connect(self.win.set_site_status)
         self.sig_toggle.connect(self.toggle)
         self.sig_start.connect(self.start_listening)
         self.sig_stop.connect(self.stop_listening)
@@ -443,8 +449,12 @@ class Controller(QObject):
         self.show_window()
         self.win.stack.setCurrentIndex(1)
         self.speech.request_mics()
-        if self.cfg.engine == "chatgpt":
-            self.request_chatgpt_status()
+        self.request_engine_status()
+
+    def request_engine_status(self) -> None:
+        """Probe the selected engine's login status (website engines only)."""
+        if self.cfg.engine in self.webs:
+            self.request_site_status(self.cfg.engine)
 
     def request_mics(self) -> None:
         self.speech.request_mics()
@@ -487,15 +497,16 @@ class Controller(QObject):
         self._stopping = False
         self.typer = Typer(self.cfg.chunk_chars, self.cfg.chunk_delay_ms)
         self.typing_self = self._foreground_is_mine()
-        if self.cfg.engine == "chatgpt":
-            # website dictation: the hidden chatgpt.com window is the mic —
+        if self.cfg.engine in self.webs:
+            # website dictation: this engine's hidden Chrome window is the mic —
             # the Web Speech speech page stays idle
-            self._gpt_first = True
-            self._gpt_stop_id += 1
-            self.web.start()
+            self._web_first = True
+            self._web_stop_id += 1
+            self.webs[self.cfg.engine].start()
             self.win.set_listening(True)
             self.pill.set_listening(True)
-            self.win.set_status("ChatGPT — opening dictation, speak in a moment…", True)
+            name = SITES[self.cfg.engine]["name"]
+            self.win.set_status(f"{name} — opening dictation, speak in a moment…", True)
             return
         self.speech.start_listening(code, vad=self.cfg.vad_mode, mic=self.cfg.mic_device)
         self.win.set_listening(True)
@@ -507,15 +518,15 @@ class Controller(QObject):
         log.info("stop listening chars=%d engine=%s", len(self.sess), self.cfg.engine)
         self._hold_started = False
         self.interim = ""
-        if self.cfg.engine == "chatgpt":
+        if self.cfg.engine in self.webs:
             # the session thread flushes the tail, clicks the website mic off
             # and reports on_done; the timer is only a hung-browser safety net
             self._stopping = True
             self.win.set_listening(False)
             self.pill.set_listening(False)
-            self.web.stop()
-            token = self._gpt_stop_id
-            QTimer.singleShot(12000, lambda: self._gpt_stop_timeout(token))
+            self.webs[self.cfg.engine].stop()
+            token = self._web_stop_id
+            QTimer.singleShot(12000, lambda: self._web_stop_timeout(token))
             return
         self.speech.stop_listening()
         self.win.set_listening(False)
@@ -523,13 +534,13 @@ class Controller(QObject):
         self._stopping = True
         self._finish_stop()
 
-    def _gpt_stop_timeout(self, token: int) -> None:
-        if token != self._gpt_stop_id or not self._stopping:
+    def _web_stop_timeout(self, token: int) -> None:
+        if token != self._web_stop_id or not self._stopping:
             return
-        if self.cfg.engine != "chatgpt":
-            return
-        log.warning("chatgpt stop timed out — finishing anyway")
+        log.warning("website dictation stop timed out — finishing anyway")
         self._finish_stop()
+        for eng in list(self._close_on_done):
+            self._spawn_close_browser(eng)
 
     def _finish_stop(self) -> None:
         if not self._stopping:
@@ -559,45 +570,78 @@ class Controller(QObject):
     def set_engine(self, key: str) -> None:
         if key not in ENGINE_KEYS or key == self.cfg.engine:
             return
+        old = self.cfg.engine
+        was_active = self.active or self._stopping
+        if was_active:
+            # stop on the engine that is actually running, before flipping cfg
+            self.stop_listening()
         self.cfg.engine = key
         self.cfg.save()
-        log.info("engine -> %s", key)
+        log.info("engine %s -> %s", old, key)
         self.win.set_engine_checked(key)
+        if old in self.webs:
+            if self._stopping:
+                # let the stopping session flush its tail before closing Chrome
+                self._close_on_done.add(old)
+            else:
+                self._spawn_close_browser(old)
         meta = engine_meta(key)
-        if self.active:
-            self.stop_listening()
+        if was_active:
             self.win.flash(f"engine set to {meta['name']} — start again", 3500)
         elif meta.get("needs_login"):
-            self.request_chatgpt_status()
+            self.request_site_status(key)
 
-    # ------------------------------------------------------- chatgpt web engine
-    def request_chatgpt_status(self) -> None:
-        if self._gpt_probe_busy:
+    # ------------------------------------------------- website dictation engines
+    def request_site_status(self, engine: str) -> None:
+        if engine not in self.webs or engine in self._site_probe_busy:
             return
-        self._gpt_probe_busy = True
-        self.win.set_chatgpt_status("checking")
-        threading.Thread(target=self._gpt_probe, daemon=True, name="chatgpt-probe").start()
+        self._site_probe_busy.add(engine)
+        self.win.set_site_status(engine, "checking")
+        threading.Thread(
+            target=self._site_probe, args=(engine,), daemon=True, name=f"{engine}-probe",
+        ).start()
 
-    def _gpt_probe(self) -> None:
+    def _site_probe(self, engine: str) -> None:
         try:
-            state = self.web.status()
+            state = self.webs[engine].status()
         except Exception:
-            log.exception("chatgpt status probe failed")
+            log.exception("%s status probe failed", engine)
             state = "offline"
         finally:
-            self._gpt_probe_busy = False
-        self.sig_gpt_status.emit(state)
+            self._site_probe_busy.discard(engine)
+        self.sig_site_status.emit(engine, state)
 
-    def chatgpt_login(self) -> None:
-        self.win.set_chatgpt_status("checking")
-        threading.Thread(target=self._gpt_login, daemon=True, name="chatgpt-login").start()
+    def site_login(self, engine: str) -> None:
+        if engine not in self.webs:
+            return
+        self.win.set_site_status(engine, "checking")
+        threading.Thread(
+            target=self._site_login, args=(engine,), daemon=True, name=f"{engine}-login",
+        ).start()
 
-    def _gpt_login(self) -> None:
+    def _site_login(self, engine: str) -> None:
         try:
-            self.web.open_login(lambda state: self.sig_gpt_status.emit(state))
+            self.webs[engine].open_login(
+                lambda state, k=engine: self.sig_site_status.emit(k, state)
+            )
         except Exception:
-            log.exception("chatgpt login window failed")
-            self.sig_gpt_status.emit("offline")
+            log.exception("%s login window failed", engine)
+            self.sig_site_status.emit(engine, "offline")
+
+    def _spawn_close_browser(self, engine: str) -> None:
+        self._close_on_done.discard(engine)
+        if engine not in self.webs:
+            return
+        threading.Thread(
+            target=self._close_site_browser, args=(engine,), daemon=True,
+            name=f"{engine}-close",
+        ).start()
+
+    def _close_site_browser(self, engine: str) -> None:
+        try:
+            self.webs[engine].close_browser()
+        except Exception:
+            log.exception("%s browser close failed", engine)
 
     def set_language(self, key: str) -> None:
         self.cfg.language = key
@@ -691,28 +735,29 @@ class Controller(QObject):
             self.win.flash("Web Speech not available — update Chrome", 5000)
 
     def _on_page_state(self, listening: bool) -> None:
-        # the Web Speech page is idle while chatgpt website dictation runs
-        if self.cfg.engine == "chatgpt":
+        # the Web Speech page is idle while a website dictation engine runs
+        if self.cfg.engine in self.webs:
             return
         if not listening and self.active and not self._stopping:
             log.info("page stopped while active -> stop")
             self.stop_listening()
 
-    def _on_gpt_listening(self, on: bool) -> None:
-        if on and self.active and not self._stopping:
-            self.win.set_status("ChatGPT is hearing you — speak now", True)
+    def _on_web_listening(self, engine: str, on: bool) -> None:
+        if on and engine == self.cfg.engine and self.active and not self._stopping:
+            name = SITES[engine]["name"]
+            self.win.set_status(f"{name} is hearing you — speak now", True)
 
-    def _on_gpt_text(self, chunk: str) -> None:
+    def _on_web_text(self, engine: str, chunk: str) -> None:
         if not chunk:
             return
-        if self._gpt_first:
+        if self._web_first:
             # first chunk of the session joins onto earlier text the normal way
             first = chunk.strip()
             if not first:
                 return
             self.sess = join(self.sess, first)
             self.done_text = join(self.done_text, first)
-            self._gpt_first = False
+            self._web_first = False
             piece = first
         else:
             # later chunks are raw deltas — spacing comes from the website itself
@@ -725,15 +770,19 @@ class Controller(QObject):
             self.typer.commit(self.sess)
         self._push_text()
 
-    def _on_gpt_error(self, msg: str) -> None:
-        log.warning("chatgpt dictation error: %s", msg)
+    def _on_web_error(self, engine: str, msg: str) -> None:
+        log.warning("%s dictation error: %s", engine, msg)
+        if engine != self.cfg.engine:
+            return
         short = str(msg)[:90]
         self.win.flash(short, 6000)
         self._notify(short)
         if self.active and not self._stopping:
             self.stop_listening()
 
-    def _on_gpt_done(self) -> None:
+    def _on_web_done(self, engine: str) -> None:
+        if engine in self._close_on_done:
+            self._spawn_close_browser(engine)
         if self._stopping:
             self._finish_stop()
 
@@ -801,10 +850,11 @@ class Controller(QObject):
             self.speech.shutdown()
         except Exception:
             pass
-        try:
-            self.web.shutdown()
-        except Exception:
-            pass
+        for engine, web in getattr(self, "webs", {}).items():
+            try:
+                web.shutdown()
+            except Exception:
+                log.exception("%s shutdown failed", engine)
         try:
             if self.ctrl is not None:
                 self.ctrl.stop()

@@ -184,6 +184,16 @@ QLabel#badge[rank="2"] {{
     color: {GREEN};
     border: 1px solid rgba(61,220,151,0.35);
 }}
+QLabel#badge[rank="3"] {{
+    background: rgba(147,197,253,0.12);
+    color: #a8c7fa;
+    border: 1px solid rgba(147,197,253,0.30);
+}}
+QLabel#badge[rank="4"] {{
+    background: #22222e;
+    color: {DIM};
+    border: 1px solid {BORDER};
+}}
 QLabel#tick {{
     font-size: 12px;
     font-weight: 700;

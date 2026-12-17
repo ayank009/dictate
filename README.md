@@ -3,32 +3,45 @@
 **Voice typing for Windows that types into whatever field has focus — no API key, no subscription.**
 
 dictate drives a dictation engine in a hidden off-screen Chrome and streams the
-recognized text into the focused window with `SendInput`. Two free engines:
+recognized text into the focused window with `SendInput`. Four free engines:
 
 1. **ChatGPT website dictation** — uses the chatgpt.com website's own voice
    typing (signed in once, nothing else to configure).
-2. **Claude AI · Gemini web (Chrome Web Speech)** — Chrome's built-in speech
-   recognizer, the same browser mic path the Claude AI and Gemini websites use
-   in Chrome. No login, works out of the box.
+2. **Gemini website dictation** — uses gemini.google.com's own dictation
+   (signed in once, its own Chrome profile).
+3. **Claude AI website dictation** — uses claude.ai's own dictation
+   (signed in once, its own Chrome profile).
+4. **Chrome Web Speech** — Chrome's built-in speech recognizer. No login,
+   works out of the box.
 
 > Hinglish: mic dabao, bolo — text seedha aapke focused field me type hota hai.
 > Koi API key nahi, koi subscription nahi, pause pe band nahi hota.
 
 ## Features
 
-- **2 ranked dictation engines, both key-free.** Pick the one you want in
-  Settings › Dictation engine. Each card shows its rank badge:
-  1. **ChatGPT website dictation** — `Recommended`. dictate opens chatgpt.com in
-     a hidden Chrome window on its own profile, clicks the composer's dictation
-     button and types whatever the website heard. Sign in once from
+- **4 ranked dictation engines, all key-free.** Pick the one you want in
+  Settings › Dictation engine. Each engine has its own card with its own rank
+  badge, Login button (website engines) and live login status:
+  1. **ChatGPT website dictation** — `Recommended`. dictate opens chatgpt.com
+     in a hidden Chrome window on its own profile, clicks the composer's
+     dictation button and types whatever the website heard. Sign in once from
      Settings › ChatGPT › Login (the login stays in
      `%LOCALAPPDATA%\dictate\chatgpt-profile`). ChatGPT picks Hindi / English on
      its own.
-  2. **Claude AI · Gemini web (Web Speech)** — `2nd`. Chrome's Web Speech
-     recognizer, live word-by-word, no key, no login. The default engine, so the
-     app works out of the box.
+  2. **Gemini website dictation** — `2nd`. Same flow on gemini.google.com in
+     its own hidden Chrome window and its own profile
+     (`gemini-profile`). Sign in once with its own Login button.
+  3. **Claude AI website dictation** — `3rd`. Same flow on claude.ai in its own
+     hidden Chrome window and its own profile (`claude-profile`). Sign in once
+     with its own Login button.
+  4. **Chrome Web Speech** — `4th`. Chrome's Web Speech recognizer, live
+     word-by-word, no key, no login. The default engine, so the app works out
+     of the box.
 - **No API key anywhere.** v1.3's OpenAI / Gemini API-key engines are gone;
   old configs that pointed at them fall back to the Web Speech engine.
+- **Switching engines closes the old website window.** Only the selected
+  website engine's hidden Chrome stays open; its login profile survives, so
+  switching back relaunches it already signed in.
 - **Live typing.** Words land while you speak; interim results are retracted and
   refined, final text stays.
 - **Auto detect (Hindi / English) — default.** Two recognizers (Hindi + English)
@@ -37,8 +50,8 @@ recognized text into the focused window with `SendInput`. Two free engines:
   Devanagari — including a mix of both in one sentence. *Hinglish (Roman
   English)*, *हिन्दी (Hindi)* and 100+ more languages stay in the picker.
   (The language picker, mic picker and voice-activated mic belong to the Web
-  Speech engine; ChatGPT website dictation uses the system default mic and
-  detects the language itself.)
+  Speech engine; the website engines use the system default mic and detect the
+  language themselves.)
 - **Never stops on a pause.** `continuous = true` + automatic recognizer restart.
 - **Voice-activated mic (optional).** Turn on *Mic only while I speak* and the
   recognizer only receives audio while you are speaking — silence is gated out.
@@ -89,16 +102,19 @@ admin.
   default (English → English, Hindi → Devanagari, picked per phrase). *Hinglish
   (Roman English)* always types Roman letters; *हिन्दी (Hindi)* always writes
   Devanagari; every Chrome Web Speech language is listed.
-- **Dictation engine** — Settings › Dictation engine. Two ranked cards; click
-  one to use it.
-  - **ChatGPT website dictation** shows a `Login…` button and a status line
-    (`logged in to ChatGPT` / `not logged in — press Login`). Login brings the
-    hidden ChatGPT window on screen; sign in; the window moves back offscreen by
-    itself and the card flips to `logged in to ChatGPT`. The language picker is
-    locked while this engine is selected (ChatGPT detects the language itself).
-    If you start without logging in, dictate flashes
-    `ChatGPT login needed — Settings › ChatGPT › Login`.
-  - **Claude AI · Gemini web (Web Speech)** needs nothing — no key, no login.
+- **Dictation engine** — Settings › Dictation engine. Four ranked cards, one per
+  engine; click one to use it.
+  - **ChatGPT / Gemini / Claude website dictation** each show their own
+    `Login…` button and their own status line (`logged in to ChatGPT` /
+    `logged in to Gemini` / `logged in to Claude`, or
+    `not logged in — press Login`). Login brings that site's hidden window on
+    screen; sign in; the window moves back offscreen by itself and the card
+    flips to `logged in to …`. The language picker is locked while a website
+    engine is selected (the sites detect the language themselves). If you
+    start without logging in, dictate flashes
+    `ChatGPT login needed — Settings › ChatGPT › Login` (or the same for
+    Gemini / Claude).
+  - **Chrome Web Speech** needs nothing — no key, no login.
 - **Settings** — shortcut recorder (toggle or hold-to-talk), voice-activated
   mic toggle, mic device picker, toggles. Everything saves instantly and
   survives restarts.
@@ -106,8 +122,8 @@ admin.
 
 Data lives in `%LOCALAPPDATA%\dictate\` (`config.json`, `dictate.log`,
 `browser-profile\` — a throwaway Chrome profile used only for the speech page,
-`chatgpt-profile\` — the persistent Chrome profile that holds the one-time
-chatgpt.com login).
+`chatgpt-profile\` / `gemini-profile\` / `claude-profile\` — the persistent
+Chrome profiles that hold each website's one-time login).
 
 ## How it works
 
@@ -115,16 +131,19 @@ chatgpt.com login).
 Web Speech engine (default)
 app (PySide6)  ──http 8765──►  host/speech.html   (hidden Chrome, off-screen)
                ◄─ws 8766────   result / state / error events (Web Speech API)
-ChatGPT website dictation engine
-app (PySide6)  ──cdp 9223───►  chatgpt.com in a second hidden Chrome window
+Website dictation engines
+  chatgpt  ──cdp 9223───►  chatgpt.com   in its own hidden Chrome window
+  gemini   ──cdp 9224───►  gemini.google.com  in its own hidden Chrome window
+  claude   ──cdp 9225───►  claude.ai    in its own hidden Chrome window
                ◄─poll 250 ms─  composer text diffs + dictation button state
-control api (both)            ──http 8767──►  /state /toggle /start /stop
+control api (all)             ──http 8767──►  /state /toggle /start /stop
                                               /show /quit
 ```
 
 - Each engine gets its own hidden Chrome window launched with
-  `--app=... --window-position=-32000,-32000` and its own profile. Both are
-  closed on quit; other Chrome windows are never touched.
+  `--app=... --window-position=-32000,-32000` and its own profile. Website
+  engines are closed when you switch away or quit; other Chrome windows are
+  never touched.
 - **Web Speech engine:** the page runs `webkitSpeechRecognition` with
   `continuous` and `interimResults`, and restarts the recognizer on `onend`, so
   silence never ends a session.
@@ -134,18 +153,23 @@ control api (both)            ──http 8767──►  /state /toggle /start /s
 - With *Mic only while I speak* on, the raw mic feeds a local RMS voice detector
   that opens/closes a gain gate in front of the recognizer's audio track, so the
   recognizer only hears speech.
-- **ChatGPT website dictation engine:** the second hidden Chrome runs on
-  `--remote-debugging-port=9223` with `--use-fake-ui-for-media-stream` so the
-  mic prompt never blocks. A session thread finds the composer
-  (`#prompt-textarea`) and the mic button
-  (`button[data-testid="composer-speech-button"]`), clears any leftover draft,
-  clicks the button, and polls the composer text every 250 ms over CDP
-  (`Runtime.evaluate`), emitting only the newly appended delta. On stop it lets
-  the site flush its last words, clicks the mic button off when it is still
-  active, reads the final tail, clears the composer and finishes the session.
-  The DOM selectors are heuristics — chatgpt.com can change them; the errors
+- **Website dictation engines:** each runs a hidden Chrome on its own
+  `--remote-debugging-port` (9223 / 9224 / 9225) with
+  `--use-fake-ui-for-media-stream` so the mic prompt never blocks. A session
+  thread finds the composer and the site's dictation button through per-site
+  selector lists, clears any leftover draft, clicks the button, and polls the
+  composer text every 250 ms over CDP (`Runtime.evaluate`), emitting only the
+  newly appended delta. On stop it lets the site flush its last words, clicks
+  an explicit Stop/Cancel button (never "Submit dictation" — that would send
+  the prompt), reads the final tail, clears the composer and finishes the
+  session. Selectors: ChatGPT `div.ProseMirror` composer + `aria-label="Dictate"`
+  mic (verified on live chatgpt.com 2026-12); Gemini `rich-textarea .ql-editor` +
+  `button[data-node-type="speech_dictation_mic_button"]`; Claude
+  `div.ProseMirror[aria-label="Write your prompt to Claude"]` +
+  `button[aria-label="Dictation"]` (ignoring "Dictation options" and "Use voice
+  mode"). The DOM selectors are heuristics — sites can change them; the errors
   say exactly what was missing (`ChatGPT login needed …`,
-  `ChatGPT dictation button not found — update dictate`).
+  `ChatGPT dictation button not found — update dictate`, and the same per site).
 - Recognized text is typed with `SendInput` (unicode) through a reconciler that
   backspaces interim text when the recognizer refines it.
 - If the dictate window itself is focused, text renders only into the in-app
@@ -193,9 +217,10 @@ installed `%ProgramFiles%\dictate\dictate.exe`.
 - Web Speech engine: audio is captured by Chrome and sent to Google's speech
   service (the Web Speech API is cloud-based). That is the trade for having no
   key.
-- ChatGPT website dictation: the mic is captured by chatgpt.com itself inside
-  your signed-in Chrome profile and goes to OpenAI like any ChatGPT voice
-  message. dictate only reads the composer text back over localhost CDP.
+- ChatGPT / Gemini / Claude website dictation: the mic is captured by that
+  website itself inside its signed-in Chrome profile and goes to that provider
+  like any voice input there. dictate only reads the composer text back over
+  localhost CDP.
 - dictate itself talks only to `127.0.0.1`. No telemetry, no analytics, no
   accounts, no network calls of its own.
 - The transcript is held in memory and in the in-app text box; it is not written

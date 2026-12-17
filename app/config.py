@@ -26,22 +26,24 @@ from .paths import config_path
 DEFAULT_LANGUAGE = "auto"
 
 # bump when a saved config needs a one-time migration on load
-CONFIG_VERSION = 3
+CONFIG_VERSION = 4
 
 # -------------------------------------------------------------------- engines
-# Ranked dictation engines, most accurate first.  Both are free — no API key
+# Ranked dictation engines, most accurate first.  All are free — no API key
 # anywhere; v1.3's key-based cloud engines are gone and old configs that point
 # at them normalize back to the default.
 #
-# Rank 1 is ChatGPT's own website dictation: the app drives chatgpt.com in a
-# hidden Chrome window (signed in once), clicks the composer's mic button and
-# types whatever the site heard.
-# Rank 2 is Chrome's built-in Web Speech recognizer — the same browser mic path
-# the Claude AI and Gemini websites use in Chrome.  Live word-by-word, no login.
+# Ranks 1-3 are each website's own dictation: the app drives chatgpt.com /
+# gemini.google.com / claude.ai in its own hidden Chrome window (signed in
+# once per site), clicks the composer's mic button and types whatever that
+# site heard.
+# Rank 4 is Chrome's built-in Web Speech recognizer — live word-by-word, no
+# login.  The language, mic and VAD options apply to it.
 ENGINES: list[dict] = [
     {
         "key": "chatgpt",
         "name": "ChatGPT website dictation",
+        "short": "ChatGPT",
         "badge": "Recommended",
         "rank": 1,
         "needs_login": True,
@@ -50,14 +52,36 @@ ENGINES: list[dict] = [
                 "ChatGPT picks Hindi / English by itself.",
     },
     {
-        "key": "chrome",
-        "name": "Claude AI · Gemini web (Web Speech)",
+        "key": "gemini",
+        "name": "Gemini website dictation",
+        "short": "Gemini",
         "badge": "2nd",
         "rank": 2,
+        "needs_login": True,
+        "note": "Uses the gemini.google.com website's own dictation inside a hidden Chrome window — "
+                "no API key. Sign in once with Login; words type live as you speak. "
+                "Gemini picks Hindi / English by itself.",
+    },
+    {
+        "key": "claude",
+        "name": "Claude AI website dictation",
+        "short": "Claude",
+        "badge": "3rd",
+        "rank": 3,
+        "needs_login": True,
+        "note": "Uses the claude.ai website's own dictation inside a hidden Chrome window — "
+                "no API key. Sign in once with Login; words type live as you speak. "
+                "Claude picks Hindi / English by itself.",
+    },
+    {
+        "key": "chrome",
+        "name": "Chrome Web Speech",
+        "short": "Chrome",
+        "badge": "4th",
+        "rank": 4,
         "needs_login": False,
-        "note": "No key, no login, live word-by-word — Chrome's built-in Web Speech recognizer, "
-                "the browser mic path the Claude AI and Gemini websites use in Chrome. Best for "
-                "Hinglish Roman typing; the language, mic and VAD options apply here.",
+        "note": "No key, no login, live word-by-word — Chrome's built-in Web Speech recognizer. "
+                "Best for Hinglish Roman typing; the language, mic and VAD options apply here.",
     },
 ]
 
@@ -205,7 +229,7 @@ def language_label(key: str) -> str:
 
 @dataclass
 class Config:
-    # dictation engine — "chatgpt" (website dictation) | "chrome" (Web Speech)
+    # dictation engine — "chatgpt" | "gemini" | "claude" (website dictation) | "chrome" (Web Speech)
     engine: str = DEFAULT_ENGINE
     # speech — key from LANGUAGES; default is Auto (Hindi/English detect)
     language: str = DEFAULT_LANGUAGE
@@ -268,8 +292,12 @@ class Config:
         if lang not in LANGUAGES:
             lang = DEFAULT_LANGUAGE
         c.language = lang
-        # v1.3's "openai" / "gemini" API-key engines are gone; anything not in
-        # the v1.4 engine list falls back to the default Web Speech engine.
+        # v1.3's "openai" / "gemini" API-key engines are gone.  "gemini" is a
+        # valid v1.5 key again (website dictation), so pre-v1.4 configs that
+        # pointed at the old API-key engine move to the default Web Speech
+        # engine; everything unknown falls back there too.
+        if old_version < 3 and c.engine == "gemini":
+            c.engine = DEFAULT_ENGINE
         if c.engine not in ENGINE_KEYS:
             c.engine = DEFAULT_ENGINE
         c.config_version = CONFIG_VERSION

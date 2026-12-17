@@ -40,11 +40,16 @@ def log_path() -> Path:
     return data_dir() / "dictate.log"
 
 
-def chatgpt_profile_dir() -> Path:
-    """Persistent Chrome profile holding the one-time chatgpt.com login."""
-    p = data_dir() / "chatgpt-profile"
+def web_profile_dir(engine: str) -> Path:
+    """Persistent Chrome profile holding one website engine's login."""
+    p = data_dir() / f"{engine}-profile"
     p.mkdir(parents=True, exist_ok=True)
     return p
+
+
+def chatgpt_profile_dir() -> Path:
+    """Persistent Chrome profile holding the one-time chatgpt.com login."""
+    return web_profile_dir("chatgpt")
 
 
 def startup_lnk() -> Path:

@@ -32,8 +32,8 @@ LANG_TOOLTIP = (
     "always types देवनागरी."
 )
 LANG_LOCKED_TOOLTIP = (
-    "ChatGPT website dictation detects Hindi / English on its own. The language "
-    "picker applies to Claude AI · Gemini web (Chrome Web Speech) only."
+    "Website dictation (ChatGPT / Gemini / Claude) detects Hindi / English on its "
+    "own. The language picker applies to Chrome Web Speech only."
 )
 
 
@@ -219,17 +219,18 @@ class EngineCard(QFrame):
     loginClicked = Signal(str)
 
     _LOGIN_TEXT = {
-        "checking": ("checking ChatGPT…", "unknown"),
-        "ready": ("logged in to ChatGPT", "ok"),
+        "checking": ("checking {name}…", "unknown"),
+        "ready": ("logged in to {name}", "ok"),
         "need_login": ("not logged in — press Login", "bad"),
         "no_browser": ("Chrome / Edge not found", "bad"),
-        "offline": ("ChatGPT unreachable — check internet", "bad"),
+        "offline": ("{name} unreachable — check internet", "bad"),
     }
 
     def __init__(self, meta: dict, cfg, parent=None):
         super().__init__(parent)
         self.meta = meta
         self.engine_key = meta["key"]
+        self.short_name = meta.get("short") or meta["name"]
         self.setObjectName("engineCard")
         self.setProperty("selected", "false")
         self.setCursor(Qt.PointingHandCursor)
@@ -268,7 +269,7 @@ class EngineCard(QFrame):
             self.login_btn.setObjectName("loginBtn")
             self.login_btn.setCursor(Qt.PointingHandCursor)
             self.login_btn.setToolTip(
-                "Opens the hidden ChatGPT window so you can sign in once. "
+                f"Opens the hidden {self.short_name} window so you can sign in once. "
                 "The login is saved in dictate's own Chrome profile."
             )
             self.login_btn.clicked.connect(lambda: self.loginClicked.emit(self.engine_key))
@@ -283,6 +284,7 @@ class EngineCard(QFrame):
         if self.login_state is None:
             return
         text, kind = self._LOGIN_TEXT.get(state, (state or "", "unknown"))
+        text = text.format(name=self.short_name)
         self.login_state.setText(text)
         self.login_state.setProperty("state", kind)
         self.login_state.style().unpolish(self.login_state)
@@ -493,10 +495,9 @@ class MainWindow(QWidget):
         v.setContentsMargins(0, 0, 6, 8)
         v.setSpacing(12)
 
-        # engines first — both cards are visible the moment Settings opens,
-        # no scrolling needed to see the Gemini / Claude card
+        # engines first — the whole engine picker is the top of Settings
         v.addWidget(self._section("DICTATION ENGINE"))
-        eng = QLabel("Both engines are free — no API key. ChatGPT uses the chatgpt.com website's own dictation (sign in once); the other is the live browser Web Speech engine used by Claude AI and Gemini web.")
+        eng = QLabel("All engines are free — no API key. ChatGPT, Gemini and Claude each use that website's own dictation (sign in once per site with its Login); Chrome Web Speech is the browser's built-in recognizer, no login.")
         eng.setObjectName("hint")
         eng.setWordWrap(True)
         v.addWidget(eng)
@@ -505,7 +506,7 @@ class MainWindow(QWidget):
         for meta in ENGINES:
             card = EngineCard(meta, self.cfg)
             card.picked.connect(self.ctl.set_engine)
-            card.loginClicked.connect(self.ctl.chatgpt_login)
+            card.loginClicked.connect(self.ctl.site_login)
             card.set_selected(meta["key"] == self.cfg.engine)
             self.engine_cards[meta["key"]] = card
             v.addWidget(card)
@@ -593,8 +594,7 @@ class MainWindow(QWidget):
     def _open_settings(self) -> None:
         self.stack.setCurrentIndex(1)
         self.ctl.request_mics()
-        if self.cfg.engine == "chatgpt":
-            self.ctl.request_chatgpt_status()
+        self.ctl.request_engine_status()
 
     def _on_hotkey(self, spec: str) -> None:
         ok = self.ctl.set_hotkey(spec)
@@ -714,8 +714,8 @@ class MainWindow(QWidget):
             card.set_selected(k == key)
         self._apply_engine_language_lock()
 
-    def set_chatgpt_status(self, state: str) -> None:
-        card = self.engine_cards.get("chatgpt") if hasattr(self, "engine_cards") else None
+    def set_site_status(self, engine: str, state: str) -> None:
+        card = self.engine_cards.get(engine) if hasattr(self, "engine_cards") else None
         if card is not None:
             card.set_login_state(state)
 
@@ -729,7 +729,8 @@ class MainWindow(QWidget):
         note = getattr(self, "lang_note", None)
         if note is not None:
             if locked:
-                note.setText("ChatGPT website dictation picks Hindi / English on its own — the picker applies to Claude AI · Gemini web (Chrome Web Speech).")
+                short = meta.get("short") or meta["name"]
+                note.setText(f"{short} website dictation picks Hindi / English on its own — the picker applies to Chrome Web Speech only.")
                 note.show()
             else:
                 note.hide()
