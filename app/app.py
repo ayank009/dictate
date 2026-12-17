@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QPoint, QPointF, Qt, QTimer, Signal
@@ -25,9 +26,9 @@ from .config import (
 from .inject import Typer
 from .main_window import MainWindow
 from .paths import resource, startup_lnk
-from .speech import ControlServer, SpeechHost, find_browser
+from .speech import ControlServer, SPEECH_WINDOW_TITLE, SpeechHost, find_browser
 from .webdict import SITES, SiteWeb
-from .widgets import Pill, paint_mic
+from .widgets import FieldMic, Pill, paint_mic
 
 log = logging.getLogger("dictate")
 
@@ -222,6 +223,11 @@ class Controller(QObject):
     sig_hold_start = Signal()
     sig_hold_stop = Signal()
     sig_mics = Signal(object)
+    sig_mouse_release = Signal(int, int)
+    sig_key_press = Signal()
+    sig_probe_result = Signal(int, int, int, int)   # token, x, y, editable (-1 own, 0 no, 1 yes)
+    sig_fieldmic_click = Signal()
+    sig_fieldmic_right = Signal()
 
     def __init__(self, cfg: Config, app: QApplication, minimized_override: bool | None = None):
         super().__init__()
@@ -281,6 +287,27 @@ class Controller(QObject):
         self.pill.rightClicked.connect(self._pill_menu)
         self.pill.moved.connect(self._save_pill_pos)
 
+        self.fieldmic = FieldMic()
+        # clicks on the bubble are detected by the global mouse listener (the
+        # bubble is WS_EX_NOACTIVATE + layered, so native hit-testing can skip
+        # it); sig_fieldmic_click carries the toggle instead.
+        self.fieldmic.closed.connect(self._on_fieldmic_closed)
+        self._fm_rect: tuple | None = None
+        self._fm_visible = False
+        self._ignore_clicks_until = 0.0
+        self._pending_click: tuple | None = None
+        self._probe_token = 0
+        self._field_probe = None
+        self._field_listeners: list = []
+        self._click_timer = QTimer(self)
+        self._click_timer.setSingleShot(True)
+        self._click_timer.setInterval(180)
+        self._click_timer.timeout.connect(self._on_field_click_timer)
+        self._focus_target = 0
+        self._focus_timer = QTimer(self)
+        self._focus_timer.setInterval(150)
+        self._focus_timer.timeout.connect(self._guard_focus)
+
         self._tray: QSystemTrayIcon | None = None
         self._pill_menu_obj: QMenu | None = None
         self.ctrl: ControlServer | None = None
@@ -303,6 +330,11 @@ class Controller(QObject):
         self.sig_hold_start.connect(self._on_hold_start)
         self.sig_hold_stop.connect(self._on_hold_stop)
         self.sig_mics.connect(self.win.set_mics)
+        self.sig_mouse_release.connect(self._on_mouse_release)
+        self.sig_key_press.connect(self._on_field_key)
+        self.sig_probe_result.connect(self._on_probe_result)
+        self.sig_fieldmic_click.connect(self._on_fieldmic_clicked)
+        self.sig_fieldmic_right.connect(self.show_window)
 
     # ------------------------------------------------------------------ boot
     def start(self) -> None:
@@ -331,6 +363,13 @@ class Controller(QObject):
 
         self._setup_tray()
         self._setup_pill()
+        self._start_field_mic()
+        try:
+            # strip any leftover speech-host tab even if it was launched before us
+            from .winutil import hide_chrome_windows_async
+            hide_chrome_windows_async(0, title=SPEECH_WINDOW_TITLE, duration=8.0)
+        except Exception:
+            pass
 
         hide = self.cfg.start_minimized if self.minimized_override is None else self.minimized_override
         if hide:
@@ -393,6 +432,130 @@ class Controller(QObject):
         self.cfg.pill_x = self.pill.x()
         self.cfg.pill_y = self.pill.y()
         self.cfg.save()
+
+    # ------------------------------------------------------------ field mic
+    def _start_field_mic(self) -> None:
+        if os.name != "nt" or not self.cfg.field_mic:
+            return
+        if self._field_listeners:
+            return
+        if self._field_probe is None:
+            try:
+                from .uia import EditProbe
+                self._field_probe = EditProbe(
+                    on_result=lambda tok, x, y, ed: self.sig_probe_result.emit(tok, x, y, ed)
+                )
+                self._field_probe.start()
+            except Exception:
+                self._field_probe = None
+                log.exception("UIA probe unavailable")
+        try:
+            from pynput import keyboard, mouse
+            ml = mouse.Listener(on_click=self._field_mouse_click)
+            ml.daemon = True
+            ml.start()
+            kl = keyboard.Listener(on_press=self._field_key_press)
+            kl.daemon = True
+            kl.start()
+            self._field_listeners = [ml, kl]
+        except Exception:
+            log.exception("field mic listeners failed")
+
+    def _stop_field_mic(self) -> None:
+        for listener in self._field_listeners:
+            try:
+                listener.stop()
+            except Exception:
+                pass
+        self._field_listeners = []
+        if self._field_probe is not None:
+            self._field_probe.stop()
+            self._field_probe = None
+        self._click_timer.stop()
+        self._pending_click = None
+        self.fieldmic.hide()
+
+    # listener threads
+    def _field_mouse_click(self, x, y, button, pressed) -> None:
+        if pressed:
+            return
+        name = getattr(button, "name", "")
+        if name not in ("left", "right"):
+            return
+        r = self._fm_rect
+        if r is not None and self._fm_visible:
+            rx, ry, rw, rh = r
+            if (rx - 4) <= x <= (rx + rw + 4) and (ry - 4) <= y <= (ry + rh + 4):
+                if name == "left":
+                    if time.monotonic() >= self._ignore_clicks_until:
+                        self.sig_fieldmic_click.emit()
+                else:
+                    self.sig_fieldmic_right.emit()
+                return
+        if name != "left":
+            return
+        if time.monotonic() < self._ignore_clicks_until:
+            return
+        self.sig_mouse_release.emit(int(x), int(y))
+
+    def _field_key_press(self, key) -> None:
+        if self._fm_visible and not self.active:
+            self.sig_key_press.emit()
+
+    # Qt thread
+    def _on_mouse_release(self, x: int, y: int) -> None:
+        if not self.cfg.field_mic or self.active or self._stopping:
+            return
+        if time.monotonic() < self._ignore_clicks_until:
+            return
+        self._pending_click = (x, y)
+        self._click_timer.start()
+
+    def _on_field_click_timer(self) -> None:
+        if self.active or self._stopping or self._pending_click is None:
+            return
+        if time.monotonic() < self._ignore_clicks_until:
+            return
+        x, y = self._pending_click
+        self._pending_click = None
+        if self._field_probe is None:
+            return
+        self._probe_token += 1
+        self._field_probe.probe(self._probe_token, x, y)
+
+    def _on_probe_result(self, token: int, x: int, y: int, editable: int) -> None:
+        if token != self._probe_token:
+            return
+        if editable < 0:
+            return
+        if editable:
+            if self.cfg.field_mic and not self.active and not self._stopping:
+                self._show_fieldmic(x, y)
+        elif not self.active and not self._stopping:
+            self.fieldmic.hide()
+
+    def _show_fieldmic(self, x: int, y: int) -> None:
+        self.fieldmic.show_at(x, y, listening=self.active)
+        g = self.fieldmic.frameGeometry()
+        self._fm_rect = (g.x(), g.y(), g.width(), g.height())
+        self._fm_visible = True
+        QTimer.singleShot(20, lambda: _apply_noactivate(self.fieldmic))
+
+    def _on_fieldmic_closed(self) -> None:
+        self._fm_visible = False
+        self._fm_rect = None
+
+    def _on_field_key(self) -> None:
+        if not self.active and not self._stopping:
+            self.fieldmic.hide()
+
+    def _on_fieldmic_clicked(self) -> None:
+        self._ignore_clicks_until = time.monotonic() + 0.45
+        log.info("fieldmic clicked active=%s stopping=%s", self.active, self._stopping)
+        if self.active and not self._stopping:
+            self.stop_listening()
+        elif not self._stopping:
+            self.start_listening()
 
     # ----------------------------------------------------------- control api
     def control_state(self) -> dict:
@@ -469,6 +632,8 @@ class Controller(QObject):
                 mine.add(int(self.win.winId()))
             if self.pill.isVisible():
                 mine.add(int(self.pill.winId()))
+            if self.fieldmic.isVisible():
+                mine.add(int(self.fieldmic.winId()))
             return fg in mine
         except Exception:
             return True
@@ -497,6 +662,7 @@ class Controller(QObject):
         self._stopping = False
         self.typer = Typer(self.cfg.chunk_chars, self.cfg.chunk_delay_ms)
         self.typing_self = self._foreground_is_mine()
+        self._arm_focus_guard()
         if self.cfg.engine in self.webs:
             # website dictation: this engine's hidden Chrome window is the mic —
             # the Web Speech speech page stays idle
@@ -505,12 +671,14 @@ class Controller(QObject):
             self.webs[self.cfg.engine].start()
             self.win.set_listening(True)
             self.pill.set_listening(True)
+            self.fieldmic.set_listening(True)
             name = SITES[self.cfg.engine]["name"]
             self.win.set_status(f"{name} — opening dictation, speak in a moment…", True)
             return
         self.speech.start_listening(code, vad=self.cfg.vad_mode, mic=self.cfg.mic_device)
         self.win.set_listening(True)
         self.pill.set_listening(True)
+        self.fieldmic.set_listening(True)
 
     def stop_listening(self) -> None:
         if not self.active or self._stopping:
@@ -524,6 +692,7 @@ class Controller(QObject):
             self._stopping = True
             self.win.set_listening(False)
             self.pill.set_listening(False)
+            self.fieldmic.set_listening(False)
             self.webs[self.cfg.engine].stop()
             token = self._web_stop_id
             QTimer.singleShot(12000, lambda: self._web_stop_timeout(token))
@@ -531,6 +700,7 @@ class Controller(QObject):
         self.speech.stop_listening()
         self.win.set_listening(False)
         self.pill.set_listening(False)
+        self.fieldmic.set_listening(False)
         self._stopping = True
         self._finish_stop()
 
@@ -545,17 +715,106 @@ class Controller(QObject):
     def _finish_stop(self) -> None:
         if not self._stopping:
             return
+        try:
+            self._guard_focus()
+        except Exception:
+            pass
         self._stopping = False
         self.active = False
         self.interim = ""
         if not self.typing_self:
             self.typer.commit(self.sess, force=True)
+        self._stop_focus_guard()
         if self._stats_dirty:
             self._stats_dirty = False
             self.cfg.save()
         self.win.set_listening(False)
         self.pill.set_listening(False)
+        self.fieldmic.set_listening(False)
+        self.fieldmic.hide()
         self._push_text()
+
+    # ------------------------------------------------------------ focus guard
+    def _hidden_chrome_pids(self) -> list:
+        roots = []
+        try:
+            sp = getattr(self.speech, "_proc", None)
+            if sp is not None and sp.poll() is None:
+                roots.append(int(sp.pid))
+        except Exception:
+            pass
+        for web in getattr(self, "webs", {}).values():
+            try:
+                p = getattr(web, "_proc", None)
+                if p is not None and p.poll() is None:
+                    roots.append(int(p.pid))
+            except Exception:
+                pass
+        return roots
+
+    def _is_hidden_chrome_hwnd(self, hwnd: int) -> bool:
+        if os.name != "nt" or not hwnd:
+            return False
+        try:
+            from .winutil import is_descendant_pid, window_pid, window_title
+            pid = window_pid(hwnd)
+            if not pid or pid == os.getpid():
+                return False
+            roots = self._hidden_chrome_pids()
+            if pid in roots:
+                return True
+            for root in roots:
+                if is_descendant_pid(pid, root):
+                    return True
+            title = window_title(hwnd)
+            if title == SPEECH_WINDOW_TITLE:
+                return True
+            for meta in SITES.values():
+                if title == meta.get("name"):
+                    return True
+        except Exception:
+            return False
+        return False
+
+    def _arm_focus_guard(self) -> None:
+        self._stop_focus_guard()
+        if os.name != "nt":
+            return
+        try:
+            from .winutil import foreground_hwnd, window_pid
+            fg = foreground_hwnd()
+            if fg and window_pid(fg) != os.getpid() and not self._is_hidden_chrome_hwnd(fg):
+                self._focus_target = int(fg)
+                self._focus_timer.start()
+        except Exception:
+            log.debug("focus guard arm failed", exc_info=True)
+
+    def _stop_focus_guard(self) -> None:
+        try:
+            self._focus_timer.stop()
+        except Exception:
+            pass
+        self._focus_target = 0
+
+    def _guard_focus(self) -> None:
+        t = self._focus_target
+        if not t or not (self.active or self._stopping):
+            self._stop_focus_guard()
+            return
+        try:
+            from .winutil import foreground_hwnd, is_window, restore_foreground
+            if not is_window(t):
+                self._stop_focus_guard()
+                return
+            fg = foreground_hwnd()
+            if fg == t:
+                return
+            if not self._is_hidden_chrome_hwnd(fg):
+                return
+            if restore_foreground(t):
+                log.info("focus restored after hidden chrome took it -> hwnd=%s", t)
+        except Exception:
+            log.debug("focus guard failed", exc_info=True)
 
     def _notify(self, text: str) -> None:
         if self._tray is None:
@@ -707,6 +966,11 @@ class Controller(QObject):
                 QTimer.singleShot(40, lambda: _apply_noactivate(self.pill))
             else:
                 self.pill.hide()
+        elif key == "field_mic":
+            if val:
+                self._start_field_mic()
+            else:
+                self._stop_field_mic()
         elif key == "start_with_windows":
             _set_startup(bool(val), self.cfg.start_minimized)
         elif key == "start_minimized" and self.cfg.start_with_windows:
@@ -842,6 +1106,14 @@ class Controller(QObject):
             return
         self._quitting = True
         log.info("quit")
+        try:
+            self._stop_focus_guard()
+        except Exception:
+            pass
+        try:
+            self._stop_field_mic()
+        except Exception:
+            pass
         try:
             self.hotkeys.stop()
         except Exception:

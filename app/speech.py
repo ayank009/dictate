@@ -293,6 +293,10 @@ class SpeechHost:
             "--disable-default-apps",
             "--disable-sync",
             "--disable-translate",
+            "--do-not-de-elevate",
+            "--disable-background-timer-throttling",
+            "--disable-renderer-backgrounding",
+            "--disable-backgrounding-occluded-windows",
             "--window-size=300,140",
             "--window-position=-32000,-32000",
         ]
@@ -304,6 +308,11 @@ class SpeechHost:
                 creationflags=flags,
             )
             log.info("browser launched pid=%s", self._proc.pid)
+            try:
+                from .winutil import hide_chrome_windows_async
+                hide_chrome_windows_async(self._proc.pid, title=SPEECH_WINDOW_TITLE)
+            except Exception:
+                log.debug("taskbar hide watcher failed", exc_info=True)
         except Exception as e:
             log.exception("browser launch failed")
             self.on_error(f"browser: {e}")

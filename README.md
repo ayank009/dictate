@@ -66,6 +66,16 @@ recognized text into the focused window with `SendInput`. Four free engines:
   API.
 - **Focus-safe pill.** A floating always-on-top mic pill that never steals focus,
   so text lands in the field you were already typing in.
+- **Click-to-dictate button on any text box.** Click into any editable text box
+  (browser input / textarea / contenteditable, Notepad, OpenCode, any Win32 or
+  Electron field) and a small **dictate** bubble pops up next to your click.
+  Click it to start listening, click it again to stop; speech is typed into the
+  field that still has focus. It never takes focus itself, typing a key or
+  clicking somewhere non-editable hides it, and it times out on its own after a
+  few seconds. Toggle it in Settings › *Dictate button on clicked text boxes*.
+- **No taskbar clutter.** The hidden speech-host Chrome, the website engines'
+  hidden Chrome windows and dictate's own windows never show taskbar buttons
+  while dictate is running.
 - **No default shortcut.** Record your own combo in Settings; nothing is bound
   until you choose it.
 - **Tray + settings.** Start with Windows (optional), start minimized, type-live
@@ -96,6 +106,10 @@ admin.
 
 - **Mic** — click to start / stop listening.
 - **Pill** — click to toggle, drag to move, right-click for menu.
+- **Dictate bubble** — click any editable text box; a small **dictate** button
+  appears next to the caret/click. Click it to start, click again to stop
+  (right-click opens the dictate window). It hides when you type, click outside
+  an editable field, or after a short idle timeout.
 - **Tray icon** — open window, settings, toggle, quit. Closing the window (✕ or
   Alt+F4) hides it to the tray instead of quitting.
 - **Language picker** — on the home screen. *Auto detect (Hindi / English)* is the
@@ -176,6 +190,20 @@ control api (all)             ──http 8767──►  /state /toggle /start /s
   backspaces interim text when the recognizer refines it.
 - If the dictate window itself is focused, text renders only into the in-app
   transcript box — the app never types into its own widgets.
+- **Click-to-dictate detection** is pure Win32: a global low-level mouse hook
+  (`pynput`) debounces each left click, a UI Automation worker queries the
+  element under the click (`ElementFromPoint`) and accepts Edit / ComboBox with
+  value pattern, contenteditable groups inside Chrome/Electron
+  (`Chrome_WidgetWin*`), and Notepad's Document text element. The bubble is a
+  `WS_EX_NOACTIVATE` tool window driven by the same global mouse listener, so
+  clicking it never steals focus and always toggles listening. While a session
+  runs, a focus guard puts the operator's field back in front if a hidden
+  Chrome window briefly grabs foreground during launch, so `SendInput` always
+  lands in the field where dictation started.
+- **Taskbar hiding:** `ITaskbarList::DeleteTab` plus `WS_EX_TOOLWINDOW` on every
+  window of the hidden Chrome processes (tracked by process tree) and on
+  dictate's own main window. The hidden speech host stays live with
+  `--do-not-de-elevate` and background-throttling disabled.
 - A named mutex guarantees a single instance; the watchdog judges browser health
   by the page's WebSocket, not by the launcher process.
 

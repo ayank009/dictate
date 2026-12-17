@@ -489,6 +489,11 @@ class SiteWeb:
                     args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     creationflags=flags,
                 )
+                try:
+                    from .winutil import hide_chrome_windows_async
+                    hide_chrome_windows_async(self._proc.pid)
+                except Exception:
+                    log.debug("taskbar hide watcher failed", exc_info=True)
             except Exception as e:
                 log.exception("%s chrome launch failed", self.site)
                 raise WebDictError(self.msg_no_browser) from e

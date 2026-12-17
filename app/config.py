@@ -247,6 +247,7 @@ class Config:
     pill_enabled: bool = True
     pill_x: int = -1                   # -1 = remember / default (right edge, mid screen)
     pill_y: int = -1
+    field_mic: bool = True             # small dictate button next to any clicked text box
     start_minimized: bool = False
     start_with_windows: bool = False
     # browser used as the speech runtime

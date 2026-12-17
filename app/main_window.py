@@ -533,6 +533,7 @@ class MainWindow(QWidget):
         v.addLayout(self._toggle_row("Type live while I speak", "type_live"))
         v.addLayout(self._toggle_row("Mic only while I speak (voice activated)", "vad_mode"))
         v.addLayout(self._toggle_row("Floating mic pill", "pill_enabled"))
+        v.addLayout(self._toggle_row("Dictate button on clicked text boxes", "field_mic"))
         v.addLayout(self._toggle_row("Start with Windows", "start_with_windows"))
         v.addLayout(self._toggle_row("Start minimized", "start_minimized"))
 
@@ -743,3 +744,12 @@ class MainWindow(QWidget):
             return
         e.ignore()
         self.ctl.hide_window()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        # keep the main window off the taskbar — dictate lives in the tray + pill
+        try:
+            from .winutil import exclude_from_taskbar
+            exclude_from_taskbar(int(self.winId()))
+        except Exception:
+            pass

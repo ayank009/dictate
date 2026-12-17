@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import Property, QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
+from PySide6.QtGui import QBrush, QColor, QFont, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import QMenu, QWidget
 
 from . import theme
@@ -214,6 +214,148 @@ class Pill(QWidget):
 
         paint_mic(p, c.x(), c.y() + r * 0.02, r * 1.02,
                   QColor("#ffffff") if self._listening else QColor("#cfcfdd"))
+
+
+class FieldMic(QWidget):
+    """Small 'dictate' button that pops next to any editable text box the
+    operator clicks. Never takes focus, so the caret stays in the field."""
+
+    clicked = Signal()
+    rightClicked = Signal(QPoint)
+    closed = Signal()
+
+    W, H = 122, 38
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(self.W, self.H)
+        self.setWindowFlags(
+            Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus
+        )
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setCursor(Qt.PointingHandCursor)
+        self._listening = False
+        self._hover = False
+        self._pressed = False
+        self._phase = 0.0
+        self._pulse = QTimer(self)
+        self._pulse.setInterval(40)
+        self._pulse.timeout.connect(self._tick)
+        self._idle = QTimer(self)
+        self._idle.setSingleShot(True)
+        self._idle.timeout.connect(self._idle_timeout)
+
+    def set_listening(self, on: bool) -> None:
+        on = bool(on)
+        if on == self._listening:
+            return
+        self._listening = on
+        if on:
+            self._idle.stop()
+            self._pulse.start()
+        else:
+            self._pulse.stop()
+            self._phase = 0.0
+            if self.isVisible():
+                self._idle.start(4500)
+        self.update()
+
+    def _tick(self) -> None:
+        self._phase = (self._phase + 0.12) % (2 * math.pi)
+        self.update()
+
+    def _idle_timeout(self) -> None:
+        if not self._listening:
+            self.hide()
+
+    def show_at(self, click_x: int, click_y: int, listening: bool = False) -> None:
+        screen = QGuiApplication.screenAt(QPoint(int(click_x), int(click_y))) or QGuiApplication.primaryScreen()
+        g = screen.availableGeometry()
+        x = int(click_x) + 16
+        y = int(click_y) + 20
+        if x + self.W > g.left() + g.width() - 4:
+            x = int(click_x) - self.W - 10
+        if y + self.H > g.top() + g.height() - 4:
+            y = int(click_y) - self.H - 8
+        x = max(g.left() + 4, min(x, g.left() + g.width() - self.W - 4))
+        y = max(g.top() + 4, min(y, g.top() + g.height() - self.H - 4))
+        self._idle.stop()
+        if bool(listening) != self._listening:
+            self.set_listening(listening)
+        self.move(x, y)
+        self.show()
+        self.raise_()
+        if not listening:
+            self._idle.start(9000)
+        self.update()
+
+    def hideEvent(self, e):
+        self._idle.stop()
+        try:
+            self.closed.emit()
+        except Exception:
+            pass
+        super().hideEvent(e)
+
+    def enterEvent(self, e):
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, e):
+        self._hover = False
+        self.update()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._pressed = True
+            self.update()
+        elif e.button() == Qt.RightButton:
+            self.rightClicked.emit(e.globalPosition().toPoint())
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            was = self._pressed
+            self._pressed = False
+            self.update()
+            if was and self.rect().contains(e.position().toPoint()):
+                self.clicked.emit()
+
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        r = QRectF(0.5, 0.5, self.W - 1, self.H - 1)
+        rad = r.height() / 2
+        if self._listening:
+            glow = 0.5 + 0.5 * math.sin(self._phase)
+            p.setPen(QPen(QColor(242, 162, 124, int(70 + 90 * glow)), 1.5))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(r.adjusted(1.5, 1.5, -1.5, -1.5), rad - 1.5, rad - 1.5)
+        grad = QLinearGradient(0, 0, 0, self.H)
+        if self._listening:
+            grad.setColorAt(0.0, QColor("#f2a27c"))
+            grad.setColorAt(1.0, QColor("#c85f3a"))
+        elif self._hover or self._pressed:
+            grad.setColorAt(0.0, QColor("#2c2c3a"))
+            grad.setColorAt(1.0, QColor("#1a1a24"))
+        else:
+            grad.setColorAt(0.0, QColor("#24242f"))
+            grad.setColorAt(1.0, QColor("#14141c"))
+        p.setPen(QPen(QColor("#ffb894") if self._listening else QColor("#3a3a4a"), 1))
+        p.setBrush(QBrush(grad))
+        p.drawRoundedRect(r, rad, rad)
+        paint_mic(p, 23, self.H / 2 + 0.5, 17,
+                  QColor("#ffffff") if self._listening else QColor("#dcdce8"))
+        p.setFont(QFont("Segoe UI", 9, QFont.DemiBold))
+        p.setPen(QColor("#ffffff") if self._listening else QColor("#dcdce8"))
+        p.drawText(QRectF(40, 0, self.W - 62, self.H), int(Qt.AlignVCenter | Qt.AlignLeft),
+                   "listening" if self._listening else "dictate")
+        if self._listening:
+            a = 0.35 + 0.65 * (0.5 + 0.5 * math.sin(self._phase))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, int(a * 255)))
+            p.drawEllipse(QPointF(self.W - 13, self.H / 2), 3.2, 3.2)
 
 
 class ToggleSwitch(QWidget):
